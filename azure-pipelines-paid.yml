@@ -1,0 +1,78 @@
+trigger:
+- none # Set to none so it doesn't run automatically on every commit, unless you want it to.
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  # ⚠️ ACTION REQUIRED: Ensure this service connection exists in ADO
+  azureSubscriptionConnection: 'arm-resumai-task-scheduler-v4'
+  webAppName: 'app-resumay-prod-resum-AI-task-Scheduler'
+  resourceGroupName: 'rg-resumay-production'
+
+stages:
+- stage: Build
+  displayName: Build Stage
+  jobs:
+  - job: Build
+    displayName: Build
+    steps:
+    - task: NodeTool@0
+      inputs:
+        versionSpec: '22.x'
+      displayName: 'Install Node.js'
+
+    - script: |
+        npm ci
+        npm run build
+        npm prune --production
+        chmod +x App_Data/jobs/triggered/CleanupJob/run.sh
+        
+        # 1. Process Clerk Reports for ADO Documentation
+        node scripts/ado-clerk-summary.js || echo "No clerk reports or script failed"
+        
+        # 2. Upload the summary to the ADO build ui
+        if [ -f clerk-summary.md ]; then
+          echo "##vso[task.uploadsummary]clerk-summary.md"
+        fi
+
+        rm -rf .git
+      displayName: 'npm install, build, and ADO Documentation cleanup'
+      env:
+        SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+
+    - task: ArchiveFiles@2
+      displayName: 'Archive files'
+      inputs:
+        rootFolderOrFile: '$(System.DefaultWorkingDirectory)'
+        includeRootFolder: false
+        archiveType: zip
+        archiveFile: $(Build.ArtifactStagingDirectory)/$(Build.BuildId).zip
+        replaceExistingArchive: true
+
+    - publish: $(Build.ArtifactStagingDirectory)/$(Build.BuildId).zip
+      artifact: drop
+
+- stage: Deploy
+  displayName: Deploy Stage
+  dependsOn: Build
+  condition: succeeded()
+  jobs:
+  - deployment: Deploy
+    displayName: Deploy
+    environment: 'production'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: AzureWebApp@1
+            displayName: 'Azure Web App Deploy'
+            retryCountOnTaskFailure: 2
+            inputs:
+              azureSubscription: $(azureSubscriptionConnection)
+              appType: webAppLinux
+              appName: $(webAppName)
+              ResourceGroupName: $(resourceGroupName)
+              package: '$(Pipeline.Workspace)/drop/$(Build.BuildId).zip'
+              deploymentMethod: 'runFromPackage'
+              appSettings: '-SCM_DO_BUILD_DURING_DEPLOYMENT false -WEBSITE_SKIP_RUNNING_KUDUAGENT false -WEBSITE_RUN_FROM_PACKAGE 1'

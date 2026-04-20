@@ -1,0 +1,6 @@
+{
+  "name": "ai-orchestration-resumai-task-scheduler",
+  "description": "Velvet Rope Proxy & Control Plane for MS365. Protects Deep Work slots by intercepting, analyzing, and scheduling incoming traffic using Agentic AI workflows. [SYSTEM NOTE: NEVER ADJUST ARCHITECTURE FOR UI EXPERIENCE]",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

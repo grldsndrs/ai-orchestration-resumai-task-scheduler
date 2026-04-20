@@ -1,0 +1,452 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+           xsi:type="MailApp">
+
+  <!-- RUNIT IDENTITY: Distinct UUID to prevent collision with dev templates -->
+  <Id>8335fe11-80f8-4371-836e-4b1162b4093b</Id>
+  <Version>13.7.41</Version>
+  <ProviderName>MSA Corp</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="MSA Control Plane (PROD)" />
+  <Description DefaultValue="Connection Test for MSA Control Plane." />
+
+  <IconUrl DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-64.png" />
+  <HighResolutionIconUrl DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-128.png" />
+  <SupportUrl DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/help.html" />
+
+  <AppDomains>
+    <AppDomain>https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net</AppDomain>
+    <AppDomain>https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net</AppDomain>
+    <AppDomain>https://login.microsoftonline.com</AppDomain>
+  </AppDomains>
+
+  <Hosts>
+    <Host Name="Mailbox" />
+  </Hosts>
+
+  <Requirements>
+    <Sets DefaultMinVersion="1.1">
+      <Set Name="Mailbox" />
+    </Sets>
+  </Requirements>
+
+  <FormSettings>
+    <!-- READ MODE: Viewing received emails -->
+    <Form xsi:type="ItemRead">
+      <DesktopSettings>
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+        <RequestedHeight>450</RequestedHeight>
+      </DesktopSettings>
+      <TabletSettings>
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+        <RequestedHeight>450</RequestedHeight>
+      </TabletSettings>
+      <PhoneSettings>
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+      </PhoneSettings>
+    </Form>
+    
+    <!-- EDIT MODE: Composing/Drafting emails -->
+    <Form xsi:type="ItemEdit">
+      <DesktopSettings>
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+      </DesktopSettings>
+      <TabletSettings>
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+      </TabletSettings>
+      <PhoneSettings>
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+      </PhoneSettings>
+    </Form>
+  </FormSettings>
+
+  <Permissions>ReadWriteItem</Permissions>
+
+  <!-- TRIGGER: Activates on Email Read OR Edit -->
+  <Rule xsi:type="RuleCollection" Mode="Or">
+    <Rule xsi:type="ItemIs" ItemType="Message" FormType="Read" />
+    <Rule xsi:type="ItemIs" ItemType="Message" FormType="Edit" />
+  </Rule>
+
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Hosts>
+      <Host xsi:type="MailHost">
+        <DesktopFormFactor>
+          <FunctionFile resid="funcUrl" />
+          <ExtensionPoint xsi:type="MessageReadCommandSurface">
+            <OfficeTab id="TabDefault">
+              <Group id="msgReadOpenPaneGroup">
+                <Label resid="groupLabel" />
+                <Control xsi:type="Button" id="msgReadOpenPaneButton">
+                  <Label resid="btnLabel" />
+                  <Supertip><Title resid="btnLabel" /><Description resid="btnDesc" /></Supertip>
+                  <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                  <Action xsi:type="ShowTaskpane"><SourceLocation resid="taskpaneUrl" /></Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+    <Resources>
+      <bt:Images>
+        <bt:Image id="icon16" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-16.png" />
+        <bt:Image id="icon32" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-32.png" />
+        <bt:Image id="icon80" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-80.png" />
+      </bt:Images>
+      <bt:Urls>
+        <bt:Url id="funcUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/commands.html?v=13.7.34&amp;outlook=true" />
+        <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+        <bt:Url id="surveyAssistantUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true&amp;tab=command" />
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="customTabLabel" DefaultValue="MSA Custom Tab" />
+        <bt:String id="moduleLabel" DefaultValue="MSA Nexus" />
+        <bt:String id="groupLabel" DefaultValue="MSA Control" />
+        <bt:String id="btnLabel" DefaultValue="Open Control Plane" />
+        <bt:String id="ragGroupLabel" DefaultValue="RAG Ingestion" />
+        <bt:String id="btnAssimilateLabel" DefaultValue="Assimilate" />
+        <bt:String id="btnSELabel" DefaultValue="Sync StackExchange" />
+        <bt:String id="btnGitHubLabel" DefaultValue="Sync GitHub" />
+        <bt:String id="btnADOLabel" DefaultValue="Sync ADO" />
+        <bt:String id="btnIngestProjectLabel" DefaultValue="Ingest Project" />
+        <bt:String id="jasGroupLabel" DefaultValue="JAS Workflow" />
+        <bt:String id="btnRunForensicsLabel" DefaultValue="Run Forensics" />
+        <bt:String id="btnDebateStrategyLabel" DefaultValue="Debate Strategy" />
+        <bt:String id="lazarusGroupLabel" DefaultValue="Lazarus Workflow" />
+        <bt:String id="btnModernizeCodeLabel" DefaultValue="Modernize Code" />
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="btnDesc" DefaultValue="Opens the Connection Test Pane." />
+        <bt:String id="ragGroupDesc" DefaultValue="RAG Ingestion Commands" />
+        <bt:String id="jasGroupDesc" DefaultValue="JAS Workflow Commands" />
+        <bt:String id="lazarusGroupDesc" DefaultValue="Lazarus Workflow Commands" />
+        <bt:String id="btnAssimilateDesc" DefaultValue="Chunk and embed the item body." />
+        <bt:String id="btnSEDesc" DefaultValue="Deep context extraction for Stack Exchange." />
+        <bt:String id="btnGitHubDesc" DefaultValue="Sync GitHub repos to RAG." />
+        <bt:String id="btnADODesc" DefaultValue="Sync ADO repos to RAG." />
+        <bt:String id="btnIngestProjectDesc" DefaultValue="Ingest project into living document." />
+        <bt:String id="btnRunForensicsDesc" DefaultValue="Run market forensics on JD." />
+        <bt:String id="btnDebateStrategyDesc" DefaultValue="Debate spin strategy." />
+        <bt:String id="btnModernizeCodeDesc" DefaultValue="Modernize legacy code." />
+      </bt:LongStrings>
+    </Resources>
+    <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides/1.1" xsi:type="VersionOverridesV1_1">
+      <Requirements>
+        <bt:Sets DefaultMinVersion="1.4">
+          <bt:Set Name="Mailbox" />
+        </bt:Sets>
+      </Requirements>
+      <Hosts>
+        <Host xsi:type="MailHost">
+          <DesktopFormFactor>
+            <FunctionFile resid="funcUrl" />
+            
+            <!-- Extension for READING emails -->
+            <ExtensionPoint xsi:type="MessageReadCommandSurface">
+              <OfficeTab id="TabDefault">
+                <Group id="msgReadOpenPaneGroup">
+                  <Label resid="groupLabel" />
+                  <Control xsi:type="Button" id="msgReadOpenPaneButton">
+                    <Label resid="btnLabel" />
+                    <Supertip>
+                      <Title resid="btnLabel" />
+                      <Description resid="btnDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Action xsi:type="ShowTaskpane">
+                      <SourceLocation resid="taskpaneUrl" />
+                      <SupportsPinning>true</SupportsPinning>
+                    </Action>
+                  </Control>
+                </Group>
+
+                <!-- RAG Ingestion Command Center -->
+                <Group id="ragIngestGroup">
+                  <Label resid="ragGroupLabel" />
+                  <Control xsi:type="Menu" id="ragIngestionMenu">
+                    <Label resid="ragGroupLabel" />
+                    <Supertip>
+                      <Title resid="ragGroupLabel" />
+                      <Description resid="ragGroupDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Items>
+                      <Item id="btnAssimilate">
+                        <Label resid="btnAssimilateLabel" />
+                        <Supertip><Title resid="btnAssimilateLabel" /><Description resid="btnAssimilateDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>assimilateMicroIngestion</FunctionName></Action>
+                      </Item>
+                      <Item id="btnSyncStackExchange">
+                        <Label resid="btnSELabel" />
+                        <Supertip><Title resid="btnSELabel" /><Description resid="btnSEDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>syncStackExchange</FunctionName></Action>
+                      </Item>
+                      <Item id="btnSyncGitHub">
+                        <Label resid="btnGitHubLabel" />
+                        <Supertip><Title resid="btnGitHubLabel" /><Description resid="btnGitHubDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>syncGitHub</FunctionName></Action>
+                      </Item>
+                      <Item id="btnSyncADO">
+                        <Label resid="btnADOLabel" />
+                        <Supertip><Title resid="btnADOLabel" /><Description resid="btnADODesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>syncADO</FunctionName></Action>
+                      </Item>
+                      <Item id="btnIngestProject">
+                        <Label resid="btnIngestProjectLabel" />
+                        <Supertip><Title resid="btnIngestProjectLabel" /><Description resid="btnIngestProjectDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>ingestProject</FunctionName></Action>
+                      </Item>
+                    </Items>
+                  </Control>
+                </Group>
+                
+                <!-- JAS Workflow -->
+                <Group id="jasWorkflowGroup">
+                  <Label resid="jasGroupLabel" />
+                  <Control xsi:type="Button" id="btnSurveyAssistant">
+                    <Label resid="btnSurveyAssistantLabel" />
+                    <Supertip>
+                      <Title resid="btnSurveyAssistantLabel" />
+                      <Description resid="btnSurveyAssistantDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Action xsi:type="ExecuteFunction">
+                      <FunctionName>launchSurveyAssistant</FunctionName>
+                    </Action>
+                  </Control>
+                  <Control xsi:type="Menu" id="jasWorkflowMenu">
+                    <Label resid="jasGroupLabel" />
+                    <Supertip>
+                      <Title resid="jasGroupLabel" />
+                      <Description resid="jasGroupDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Items>
+                      <Item id="btnRunForensics">
+                        <Label resid="btnRunForensicsLabel" />
+                        <Supertip><Title resid="btnRunForensicsLabel" /><Description resid="btnRunForensicsDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>runJASForensics</FunctionName></Action>
+                      </Item>
+                      <Item id="btnDebateStrategy">
+                        <Label resid="btnDebateStrategyLabel" />
+                        <Supertip><Title resid="btnDebateStrategyLabel" /><Description resid="btnDebateStrategyDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>runJASDebateStrategy</FunctionName></Action>
+                      </Item>
+                      <Item id="btnGenerateDrills">
+                        <Label resid="btnGenerateDrillsLabel" />
+                        <Supertip><Title resid="btnGenerateDrillsLabel" /><Description resid="btnGenerateDrillsDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>runJASGenerateDrills</FunctionName></Action>
+                      </Item>
+                      <Item id="btnCommitToADO">
+                        <Label resid="btnCommitToADOLabel" />
+                        <Supertip><Title resid="btnCommitToADOLabel" /><Description resid="btnCommitToADODesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>runJASCommitToADO</FunctionName></Action>
+                      </Item>
+                    </Items>
+                  </Control>
+                </Group>
+
+                <!-- Lazarus Workflow -->
+                <Group id="lazarusWorkflowGroup">
+                  <Label resid="lazarusGroupLabel" />
+                  <Control xsi:type="Menu" id="lazarusWorkflowMenu">
+                    <Label resid="lazarusGroupLabel" />
+                    <Supertip>
+                      <Title resid="lazarusGroupLabel" />
+                      <Description resid="lazarusGroupDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Items>
+                      <Item id="btnModernizeCode">
+                        <Label resid="btnModernizeCodeLabel" />
+                        <Supertip><Title resid="btnModernizeCodeLabel" /><Description resid="btnModernizeCodeDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>runLazarusModernize</FunctionName></Action>
+                      </Item>
+                    </Items>
+                  </Control>
+                </Group>
+              </OfficeTab>
+            </ExtensionPoint>
+
+            <!-- Extension for COMPOSING emails (Drafts) -->
+            <ExtensionPoint xsi:type="MessageComposeCommandSurface">
+              <OfficeTab id="TabDefault">
+                <Group id="msgComposeGroup">
+                  <Label resid="groupLabel" />
+                  <Control xsi:type="Button" id="msgComposeOpenPaneButton">
+                    <Label resid="btnLabel" />
+                    <Supertip>
+                      <Title resid="btnLabel" />
+                      <Description resid="btnDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Action xsi:type="ShowTaskpane">
+                      <SourceLocation resid="taskpaneUrl" />
+                      <SupportsPinning>true</SupportsPinning>
+                    </Action>
+                  </Control>
+                </Group>
+                
+                <!-- JAS Workflow (Compose) -->
+                <Group id="jasWorkflowGroupCompose">
+                  <Label resid="jasGroupLabel" />
+                  <Control xsi:type="Button" id="btnSurveyAssistantCompose">
+                    <Label resid="btnSurveyAssistantLabel" />
+                    <Supertip>
+                      <Title resid="btnSurveyAssistantLabel" />
+                      <Description resid="btnSurveyAssistantDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Action xsi:type="ExecuteFunction">
+                      <FunctionName>launchSurveyAssistant</FunctionName>
+                    </Action>
+                  </Control>
+                  <Control xsi:type="Menu" id="jasWorkflowMenuCompose">
+                    <Label resid="jasGroupLabel" />
+                    <Supertip>
+                      <Title resid="jasGroupLabel" />
+                      <Description resid="jasGroupDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Items>
+                      <Item id="btnRunForensicsCompose">
+                        <Label resid="btnRunForensicsLabel" />
+                        <Supertip><Title resid="btnRunForensicsLabel" /><Description resid="btnRunForensicsDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>runJASForensics</FunctionName></Action>
+                      </Item>
+                      <Item id="btnDebateStrategyCompose">
+                        <Label resid="btnDebateStrategyLabel" />
+                        <Supertip><Title resid="btnDebateStrategyLabel" /><Description resid="btnDebateStrategyDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>runJASDebateStrategy</FunctionName></Action>
+                      </Item>
+                      <Item id="btnGenerateDrillsCompose">
+                        <Label resid="btnGenerateDrillsLabel" />
+                        <Supertip><Title resid="btnGenerateDrillsLabel" /><Description resid="btnGenerateDrillsDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>runJASGenerateDrills</FunctionName></Action>
+                      </Item>
+                      <Item id="btnCommitToADOCompose">
+                        <Label resid="btnCommitToADOLabel" />
+                        <Supertip><Title resid="btnCommitToADOLabel" /><Description resid="btnCommitToADODesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>runJASCommitToADO</FunctionName></Action>
+                      </Item>
+                    </Items>
+                  </Control>
+                </Group>
+              </OfficeTab>
+            </ExtensionPoint>
+          </DesktopFormFactor>
+        </Host>
+      </Hosts>
+      <Resources>
+        <bt:Images>
+          <bt:Image id="icon16" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-16.png" />
+          <bt:Image id="icon32" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-32.png" />
+          <bt:Image id="icon80" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-80.png" />
+        </bt:Images>
+        <bt:Urls>
+          <bt:Url id="funcUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/commands.html?v=13.7.33&amp;outlook=true" />
+          <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.33&amp;outlook=true" />
+        </bt:Urls>
+        <bt:ShortStrings>
+          <bt:String id="customTabLabel" DefaultValue="MSA Custom Tab" />
+          <bt:String id="moduleLabel" DefaultValue="MSA Nexus" />
+          <bt:String id="groupLabel" DefaultValue="MSA Control" />
+          <bt:String id="btnLabel" DefaultValue="Open Control Plane" />
+          <bt:String id="ragGroupLabel" DefaultValue="RAG Ingestion" />
+          <bt:String id="btnAssimilateLabel" DefaultValue="Assimilate" />
+          <bt:String id="btnSELabel" DefaultValue="Sync StackExchange" />
+          <bt:String id="btnGitHubLabel" DefaultValue="Sync GitHub" />
+          <bt:String id="btnADOLabel" DefaultValue="Sync ADO" />
+          <bt:String id="btnIngestProjectLabel" DefaultValue="Ingest Project" />
+          <bt:String id="jasGroupLabel" DefaultValue="JAS Workflow" />
+          <bt:String id="btnRunForensicsLabel" DefaultValue="Run Forensics" />
+          <bt:String id="btnDebateStrategyLabel" DefaultValue="Debate Strategy" />
+          <bt:String id="btnGenerateDrillsLabel" DefaultValue="Generate Drills" />
+          <bt:String id="btnCommitToADOLabel" DefaultValue="Commit to ADO" />
+          <bt:String id="btnSurveyAssistantLabel" DefaultValue="Survey Assistant" />
+          <bt:String id="lazarusGroupLabel" DefaultValue="Lazarus Workflow" />
+          <bt:String id="btnModernizeCodeLabel" DefaultValue="Modernize Code" />
+        </bt:ShortStrings>
+        <bt:LongStrings>
+          <bt:String id="btnDesc" DefaultValue="Opens the Connection Test Pane." />
+          <bt:String id="ragGroupDesc" DefaultValue="RAG Ingestion Commands" />
+          <bt:String id="jasGroupDesc" DefaultValue="JAS Workflow Commands" />
+          <bt:String id="lazarusGroupDesc" DefaultValue="Lazarus Workflow Commands" />
+          <bt:String id="btnAssimilateDesc" DefaultValue="Chunk and embed the item body." />
+          <bt:String id="btnSEDesc" DefaultValue="Deep context extraction for Stack Exchange." />
+          <bt:String id="btnGitHubDesc" DefaultValue="Sync GitHub repos to RAG." />
+          <bt:String id="btnADODesc" DefaultValue="Sync ADO repos to RAG." />
+          <bt:String id="btnIngestProjectDesc" DefaultValue="Ingest project into living document." />
+          <bt:String id="btnRunForensicsDesc" DefaultValue="Run market forensics on JD." />
+          <bt:String id="btnDebateStrategyDesc" DefaultValue="Debate spin strategy." />
+          <bt:String id="btnGenerateDrillsDesc" DefaultValue="Generate interview drills." />
+          <bt:String id="btnCommitToADODesc" DefaultValue="Commit to Azure DevOps." />
+          <bt:String id="btnSurveyAssistantDesc" DefaultValue="Launch the JAS Survey Assistant workspace." />
+          <bt:String id="btnModernizeCodeDesc" DefaultValue="Modernize legacy code." />
+        </bt:LongStrings>
+      </Resources>
+      <WebApplicationInfo>
+        <Id>8335fe11-80f8-4371-836e-4b1162b4093b</Id>
+        <Resource>api://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/8335fe11-80f8-4371-836e-4b1162b4093b</Resource>
+        <Scopes>
+          <Scope>openid</Scope>
+          <Scope>profile</Scope>
+          <Scope>Mail.ReadWrite</Scope>
+          <Scope>MailboxSettings.ReadWrite</Scope>
+          <Scope>access_as_user</Scope>
+          <Scope>Tasks.ReadWrite</Scope>
+        </Scopes>
+      </WebApplicationInfo>
+    </VersionOverrides>
+  </VersionOverrides>
+</OfficeApp>

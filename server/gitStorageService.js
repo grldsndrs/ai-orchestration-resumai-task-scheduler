@@ -1,0 +1,429 @@
+import fs from 'fs';
+import path from 'path';
+import { execSync } from 'child_process';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Configuration
+const isAzure = !!process.env.WEBSITE_SITE_NAME;
+const REPO_DIR = isAzure ? '/home/data/.nexus' : path.join(__dirname, '..', 'data', '.nexus');
+
+// Check if Git is available
+let gitAvailable = false;
+
+// Append common Git paths to process.env.PATH for Windows
+if (process.platform === 'win32') {
+    const gitPaths = [
+        'C:\\Program Files\\Git\\cmd',
+        'C:\\Program Files\\Git\\bin',
+        'C:\\Program Files\\Git\\usr\\bin'
+    ];
+    
+    const currentPath = process.env.PATH || '';
+    const pathsToAdd = gitPaths.filter(p => fs.existsSync(p) && !currentPath.toLowerCase().includes(p.toLowerCase()));
+    
+    if (pathsToAdd.length > 0) {
+        process.env.PATH = `${currentPath};${pathsToAdd.join(';')}`;
+        console.log(`[GitStorage] Appended Git paths to process.env.PATH: ${pathsToAdd.join(';')}`);
+    }
+}
+
+try {
+    execSync('git --version', { stdio: 'ignore' });
+    gitAvailable = true;
+} catch (e) {
+    console.warn('[GitStorage] Git is not installed or not found in PATH. Git storage features will be disabled.');
+}
+
+// Ensure repo directory exists
+if (!fs.existsSync(REPO_DIR)) {
+    fs.mkdirSync(REPO_DIR, { recursive: true });
+}
+
+// Helper: Run Git Command with Mandatory Verbosity
+function runGitCmd(cmd, options = {}) {
+    if (!gitAvailable) return null;
+    
+    const opts = {
+        cwd: REPO_DIR,
+        stdio: 'inherit', // Mandatory verbosity protocol
+        ...options
+    };
+    try {
+        console.log(`[GitStorage] Executing: git ${cmd}`);
+        // If we need the output, we can't use 'inherit' for stdout, but we should still log it.
+        if (opts.captureOutput) {
+            opts.stdio = ['pipe', 'pipe', 'inherit'];
+            const output = execSync(`git ${cmd}`, opts).toString().trim();
+            console.log(`[GitStorage] Output:\n${output}`);
+            return output;
+        } else {
+            execSync(`git ${cmd}`, opts);
+            return true;
+        }
+    } catch (error) {
+        if (!opts.allowNonZeroExit) {
+            console.error(`[GitStorage] Git command failed: git ${cmd}`);
+            if (error.stdout) console.error(error.stdout.toString());
+            if (error.stderr) console.error(error.stderr.toString());
+        }
+        throw error;
+    }
+}
+
+// Initialize Git Repository if it doesn't exist
+export function initRepo() {
+    if (!gitAvailable) {
+        console.log(`[GitStorage] Skipping repository initialization (Git not available)`);
+        return;
+    }
+    
+    if (!fs.existsSync(path.join(REPO_DIR, '.git'))) {
+        console.log(`[GitStorage] Initializing new Git repository at ${REPO_DIR}`);
+        runGitCmd('init');
+        runGitCmd('config user.name "Nexus RAG Engine"');
+        runGitCmd('config user.email "nexus@system.local"');
+        
+        // Create an initial empty commit to establish the trunk (main branch)
+        fs.writeFileSync(path.join(REPO_DIR, '.gitignore'), 'node_modules\n');
+        runGitCmd('add .gitignore');
+        runGitCmd('commit -m "chore: Initial repository setup"');
+        
+        // Ensure the default branch is named 'main' (handles older git versions defaulting to 'master')
+        try {
+            runGitCmd('branch -M main');
+        } catch (e) {
+            console.warn('[GitStorage] Could not rename branch to main, it might already be main.');
+        }
+    } else {
+        console.log(`[GitStorage] Git repository already exists at ${REPO_DIR}`);
+        // If it already exists, ensure we are on main or rename master to main
+        try {
+            const currentBranch = runGitCmd('rev-parse --abbrev-ref HEAD', { captureOutput: true });
+            if (currentBranch === 'master') {
+                runGitCmd('branch -M main');
+            }
+        } catch (e) {
+            // Ignore errors here
+        }
+    }
+}
+
+// Store an atomic JSON component
+export function storeComponent(componentType, componentId, data, creationDate = new Date()) {
+    // 1. Ensure branch exists for this component type (Lineage)
+    const branchName = `lineage/${componentType}`;
+    
+    let branchExists = false;
+    try {
+        runGitCmd(`rev-parse --verify ${branchName}`, { captureOutput: true, allowNonZeroExit: true });
+        branchExists = true;
+    } catch (e) {
+        branchExists = false;
+    }
+
+    // Clean up any untracked files or uncommitted changes from previous failed runs
+    try {
+        runGitCmd('reset --hard', { allowNonZeroExit: true });
+        runGitCmd('clean -fd', { allowNonZeroExit: true });
+    } catch (e) {
+        // Ignore
+    }
+
+    if (branchExists) {
+        runGitCmd(`checkout ${branchName}`);
+    } else {
+        console.log(`[GitStorage] Creating new lineage branch: ${branchName}`);
+        runGitCmd(`checkout main`);
+        runGitCmd(`checkout -b ${branchName}`);
+    }
+
+    // 2. Write the atomic JSON file
+    const filePath = path.join(REPO_DIR, `${componentId}.json`);
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+
+    // 3. Stage the file
+    runGitCmd(`add "${componentId}.json"`);
+
+    // 4. Check if there are changes to commit
+    try {
+        runGitCmd('diff --cached --quiet', { captureOutput: true, allowNonZeroExit: true });
+        console.log(`[GitStorage] No changes detected for ${componentId}. Skipping commit.`);
+        return null; // No changes
+    } catch (e) {
+        // Changes exist, proceed to commit
+    }
+
+    // 5. Commit with Chronological Ordering (GIT_AUTHOR_DATE)
+    const dateStr = creationDate.toISOString();
+    const commitMsg = `data: Update component ${componentId}`;
+    
+    console.log(`[GitStorage] Committing ${componentId} with date ${dateStr}`);
+    const env = { ...process.env, GIT_AUTHOR_DATE: dateStr, GIT_COMMITTER_DATE: dateStr };
+    
+    runGitCmd(`commit -m "${commitMsg}"`, { env });
+
+    // Return the new commit hash
+    const commitHash = runGitCmd('rev-parse HEAD', { captureOutput: true });
+    
+    // Return to main branch
+    runGitCmd(`checkout main`);
+    
+    return commitHash;
+}
+
+// Store a binary file
+export function storeBinary(componentType, filename, buffer, creationDate = new Date()) {
+    // 1. Ensure branch exists for this component type (Lineage)
+    const branchName = `lineage/${componentType}`;
+    
+    let branchExists = false;
+    try {
+        runGitCmd(`rev-parse --verify ${branchName}`, { captureOutput: true, allowNonZeroExit: true });
+        branchExists = true;
+    } catch (e) {
+        branchExists = false;
+    }
+
+    // Clean up any untracked files or uncommitted changes from previous failed runs
+    try {
+        runGitCmd('reset --hard', { allowNonZeroExit: true });
+        runGitCmd('clean -fd', { allowNonZeroExit: true });
+    } catch (e) {
+        // Ignore
+    }
+
+    if (branchExists) {
+        runGitCmd(`checkout ${branchName}`);
+    } else {
+        console.log(`[GitStorage] Creating new lineage branch: ${branchName}`);
+        runGitCmd(`checkout main`);
+        runGitCmd(`checkout -b ${branchName}`);
+    }
+
+    // 2. Write the binary file
+    const filePath = path.join(REPO_DIR, filename);
+    fs.writeFileSync(filePath, buffer);
+
+    // 3. Stage the file
+    runGitCmd(`add "${filename}"`);
+
+    // 4. Check if there are changes to commit
+    try {
+        runGitCmd('diff --cached --quiet', { captureOutput: true, allowNonZeroExit: true });
+        console.log(`[GitStorage] No changes detected for ${filename}. Skipping commit.`);
+        return null; // No changes
+    } catch (e) {
+        // Changes exist, proceed to commit
+    }
+
+    // 5. Commit with Chronological Ordering (GIT_AUTHOR_DATE)
+    const dateStr = creationDate.toISOString();
+    const commitMsg = `data: Add binary asset ${filename}`;
+    
+    console.log(`[GitStorage] Committing ${filename} with date ${dateStr}`);
+    const env = { ...process.env, GIT_AUTHOR_DATE: dateStr, GIT_COMMITTER_DATE: dateStr };
+    
+    runGitCmd(`commit -m "${commitMsg}"`, { env });
+
+    // Return the new commit hash
+    const commitHash = runGitCmd('rev-parse HEAD', { captureOutput: true });
+    
+    // Return to main branch
+    runGitCmd(`checkout main`);
+    
+    return commitHash;
+}
+
+// Store multiple binary files in a single commit
+export function storeBinariesBatch(componentType, files, creationDate = new Date()) {
+    if (!files || files.length === 0) return null;
+
+    // 1. Ensure branch exists for this component type (Lineage)
+    const branchName = `lineage/${componentType}`;
+    
+    let branchExists = false;
+    try {
+        runGitCmd(`rev-parse --verify ${branchName}`, { captureOutput: true, allowNonZeroExit: true });
+        branchExists = true;
+    } catch (e) {
+        branchExists = false;
+    }
+
+    // Clean up any untracked files or uncommitted changes from previous failed runs
+    try {
+        runGitCmd('reset --hard', { allowNonZeroExit: true });
+        runGitCmd('clean -fd', { allowNonZeroExit: true });
+    } catch (e) {
+        // Ignore
+    }
+
+    if (branchExists) {
+        runGitCmd(`checkout ${branchName}`);
+    } else {
+        console.log(`[GitStorage] Creating new lineage branch: ${branchName}`);
+        runGitCmd(`checkout main`);
+        runGitCmd(`checkout -b ${branchName}`);
+    }
+
+    // 2. Write all binary files
+    for (const file of files) {
+        const filePath = path.join(REPO_DIR, file.filename);
+        fs.writeFileSync(filePath, file.buffer);
+        // 3. Stage the file
+        runGitCmd(`add "${file.filename}"`);
+    }
+
+    // 4. Check if there are changes to commit
+    try {
+        runGitCmd('diff --cached --quiet', { captureOutput: true, allowNonZeroExit: true });
+        console.log(`[GitStorage] No changes detected for batch. Skipping commit.`);
+        runGitCmd(`checkout main`);
+        return null; // No changes
+    } catch (e) {
+        // Changes exist, proceed to commit
+    }
+
+    // 5. Commit with Chronological Ordering (GIT_AUTHOR_DATE)
+    const dateStr = creationDate.toISOString();
+    const commitMsg = `data: Add ${files.length} binary assets`;
+    
+    console.log(`[GitStorage] Committing ${files.length} files with date ${dateStr}`);
+    const env = { ...process.env, GIT_AUTHOR_DATE: dateStr, GIT_COMMITTER_DATE: dateStr };
+    
+    runGitCmd(`commit -m "${commitMsg}"`, { env });
+
+    // Return the new commit hash
+    const commitHash = runGitCmd('rev-parse HEAD', { captureOutput: true });
+    
+    // Return to main branch
+    runGitCmd(`checkout main`);
+    
+    return commitHash;
+}
+
+// Store multiple JSON components in a single commit
+export function storeComponentsBatch(componentType, components, commitMsg = "data: Batch update components", creationDate = new Date()) {
+    if (!components || components.length === 0) return null;
+
+    // 1. Ensure branch exists for this component type (Lineage)
+    const branchName = `lineage/${componentType}`;
+    
+    let branchExists = false;
+    try {
+        runGitCmd(`rev-parse --verify ${branchName}`, { captureOutput: true, allowNonZeroExit: true });
+        branchExists = true;
+    } catch (e) {
+        branchExists = false;
+    }
+
+    // Clean up any untracked files or uncommitted changes from previous failed runs
+    try {
+        runGitCmd('reset --hard', { allowNonZeroExit: true });
+        runGitCmd('clean -fd', { allowNonZeroExit: true });
+    } catch (e) {
+        // Ignore
+    }
+
+    if (branchExists) {
+        runGitCmd(`checkout ${branchName}`);
+    } else {
+        console.log(`[GitStorage] Creating new lineage branch: ${branchName}`);
+        runGitCmd(`checkout main`);
+        runGitCmd(`checkout -b ${branchName}`);
+    }
+
+    // 2. Write all JSON files and stage them
+    for (const comp of components) {
+        const filePath = path.join(REPO_DIR, `${comp.id}.json`);
+        fs.writeFileSync(filePath, JSON.stringify(comp.data, null, 2), 'utf-8');
+        runGitCmd(`add "${comp.id}.json"`);
+    }
+
+    // 4. Check if there are changes to commit
+    try {
+        runGitCmd('diff --cached --quiet', { captureOutput: true, allowNonZeroExit: true });
+        console.log(`[GitStorage] No changes detected for batch. Skipping commit.`);
+        runGitCmd(`checkout main`);
+        return null; // No changes
+    } catch (e) {
+        // Changes exist, proceed to commit
+    }
+
+    // 5. Commit with Chronological Ordering (GIT_AUTHOR_DATE)
+    const dateStr = creationDate.toISOString();
+    
+    console.log(`[GitStorage] Committing batch of ${components.length} components with date ${dateStr}`);
+    const env = { ...process.env, GIT_AUTHOR_DATE: dateStr, GIT_COMMITTER_DATE: dateStr };
+    
+    runGitCmd(`commit -m "${commitMsg}"`, { env });
+
+    // Return the new commit hash
+    const commitHash = runGitCmd('rev-parse HEAD', { captureOutput: true });
+    
+    // Return to main branch
+    runGitCmd(`checkout main`);
+    
+    return commitHash;
+}
+
+// Get the diff for a specific commit
+export function getCommitDiff(commitHash) {
+    try {
+        // Get the diff of this commit against its parent
+        const diff = runGitCmd(`show --format="" ${commitHash}`, { captureOutput: true });
+        return diff;
+    } catch (e) {
+        console.error(`[GitStorage] Failed to get diff for ${commitHash}`);
+        return null;
+    }
+}
+
+// Get the current HEAD hash of a branch
+export function getBranchHead(branchName) {
+    try {
+        return runGitCmd(`rev-parse ${branchName}`, { captureOutput: true });
+    } catch (e) {
+        return null;
+    }
+}
+
+// Get all commits for a branch
+export function getBranchCommits(branchName) {
+    try {
+        const output = runGitCmd(`log ${branchName} --format="%H|%aI|%s"`, { captureOutput: true });
+        if (!output) return [];
+        return output.split('\n').map(line => {
+            const [hash, date, message] = line.split('|');
+            return { hash, date, message };
+        });
+    } catch (e) {
+        return [];
+    }
+}
+
+// Get file content from a specific branch
+export function getFileContent(branchName, filename) {
+    try {
+        const output = runGitCmd(`show ${branchName}:"${filename}"`, { captureOutput: true, allowNonZeroExit: true });
+        return output;
+    } catch (e) {
+        return null;
+    }
+}
+
+// Initialize on load
+initRepo();
+
+export default {
+    initRepo,
+    storeComponent,
+    storeComponentsBatch,
+    storeBinary,
+    storeBinariesBatch,
+    getCommitDiff,
+    getBranchHead,
+    getBranchCommits
+};

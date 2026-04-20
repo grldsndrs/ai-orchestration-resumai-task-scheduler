@@ -1,0 +1,53 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.16/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.16",
+  "version": "1.0.0",
+  "id": "c1234567-89ab-cdef-0123-456789abcdef",
+  "packageName": "com.msa.controlplane",
+  "developer": {
+    "name": "MSA",
+    "websiteUrl": "https://127.0.0.1:3000",
+    "privacyUrl": "https://127.0.0.1:3000/privacy",
+    "termsOfUseUrl": "https://127.0.0.1:3000/terms"
+  },
+  "icons": {
+    "color": "icon-192.png",
+    "outline": "icon-32.png"
+  },
+  "name": {
+    "short": "MSA Nexus",
+    "full": "MSA Control Plane"
+  },
+  "description": {
+    "short": "AI Workflow Automation",
+    "full": "Advanced AI-powered workflow automation using the Folders-as-a-Queue architecture."
+  },
+  "accentColor": "#005ca4",
+  "staticTabs": [
+    {
+      "entityId": "commandCenter",
+      "name": "Command Center",
+      "contentUrl": "https://127.0.0.1:3000/index.html?v=13.7.8.0",
+      "websiteUrl": "https://127.0.0.1:3000/index.html?v=13.7.8.0",
+      "scopes": [
+        "personal"
+      ],
+      "context": [
+        "personalTab"
+      ]
+    }
+  ],
+  "validDomains": [
+    "127.0.0.1"
+  ],
+  "authorization": {
+    "permissions": {
+      "resourceSpecific": [
+        {
+          "name": "MailboxItem.ReadWrite.User",
+          "type": "Delegated"
+        }
+      ]
+    }
+  }
+}

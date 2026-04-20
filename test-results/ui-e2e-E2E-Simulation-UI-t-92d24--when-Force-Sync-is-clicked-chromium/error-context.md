@@ -1,0 +1,172 @@
+# Page snapshot
+
+```yaml
+- generic [ref=e3]:
+  - banner [ref=e4]:
+    - generic [ref=e5]:
+      - generic [ref=e6]:
+        - img [ref=e8]
+        - generic [ref=e11]:
+          - heading "MSA Control Plane" [level=1] [ref=e12]
+          - generic [ref=e13]: v13.7.14-DEBUG
+      - generic [ref=e14]:
+        - button "Start Tour" [ref=e15] [cursor=pointer]:
+          - img [ref=e16]
+        - button "Open Control Agent" [ref=e19] [cursor=pointer]:
+          - img [ref=e20]
+    - generic [ref=e24]:
+      - generic [ref=e25]:
+        - generic [ref=e26]:
+          - img [ref=e27]
+          - generic [ref=e29]: LOW
+        - generic [ref=e30]:
+          - generic [ref=e31]: INBOX
+          - generic [ref=e32]: "0"
+      - generic [ref=e34]:
+        - img [ref=e35]
+        - generic [ref=e38]: OFFLINE
+      - generic [ref=e40]:
+        - generic [ref=e41]: RPM
+        - generic [ref=e42]: "0"
+  - navigation [ref=e43]:
+    - button "Switch to 1. Verify view" [ref=e44] [cursor=pointer]:
+      - img [ref=e45]
+      - generic [ref=e48]: 1. Verify
+    - button "Switch to 2. Traffic view" [ref=e49] [cursor=pointer]:
+      - img [ref=e50]
+      - generic [ref=e52]: 2. Traffic
+    - button "3. Live Simulation" [ref=e53] [cursor=pointer]:
+      - img [ref=e54]
+      - generic [ref=e56]: 3. Live Simulation
+    - button "Switch to 4. Report view" [ref=e57] [cursor=pointer]:
+      - img [ref=e58]
+      - generic [ref=e59]: 4. Report
+    - button "Switch to Knowledge Base view" [ref=e61] [cursor=pointer]:
+      - img [ref=e62]
+      - generic [ref=e66]: Knowledge Base
+    - button "Switch to Skill Drill view" [ref=e67] [cursor=pointer]:
+      - img [ref=e68]
+      - generic [ref=e70]: Skill Drill
+    - button "Switch to Refinery view" [ref=e71] [cursor=pointer]:
+      - img [ref=e72]
+      - generic [ref=e75]: Refinery
+    - button "Switch to Nexus view" [ref=e76] [cursor=pointer]:
+      - img [ref=e77]
+      - generic [ref=e80]: Nexus
+    - button "Switch to Command Center view" [ref=e81] [cursor=pointer]:
+      - img [ref=e82]
+      - generic [ref=e85]: Command Center
+    - button "Switch to Outlook Add-in view" [ref=e86] [cursor=pointer]:
+      - img [ref=e87]
+      - generic [ref=e90]: Outlook Add-in
+  - generic [ref=e91]:
+    - main [ref=e92]:
+      - generic [ref=e95]:
+        - generic [ref=e97]:
+          - heading "Nexus Control Hub" [level=2] [ref=e98]:
+            - img [ref=e99]
+            - text: Nexus Control Hub
+          - paragraph [ref=e102]: Configure Production Gateways & Simulation Parameters.
+        - generic [ref=e103]:
+          - generic [ref=e104]:
+            - img [ref=e105]
+            - heading "Distributor Clock (30s)" [level=3] [ref=e108]
+            - generic [ref=e109]:
+              - generic [ref=e110]: HIGH (PROC)
+              - generic [ref=e111]: LOW (TX)
+          - generic [ref=e112]:
+            - generic [ref=e113]:
+              - generic [ref=e114]:
+                - generic [ref=e115]: Global Inbox
+                - generic [ref=e116]: "0"
+              - generic [ref=e117]: Requests accumulating...
+            - generic [ref=e118]:
+              - generic [ref=e121]: TRANSMITTING
+              - generic [ref=e122]:
+                - generic [ref=e123]: 0s
+                - generic [ref=e124]: 15s (Edge)
+                - generic [ref=e125]: 30s
+            - generic [ref=e126]:
+              - generic [ref=e127]:
+                - generic [ref=e128]: Locked Batch
+                - generic [ref=e129]: "0"
+              - generic [ref=e130]: Transmitting to Server...
+          - button "Emergency Flush" [ref=e132] [cursor=pointer]
+        - generic [ref=e133]:
+          - generic [ref=e134]:
+            - img [ref=e135]
+            - heading "Governance & Simulation" [level=3] [ref=e137]
+          - generic [ref=e139]:
+            - generic [ref=e140]:
+              - generic [ref=e141]:
+                - generic [ref=e142]:
+                  - img [ref=e143]
+                  - heading "Simulation Mode" [level=3] [ref=e145]
+                - button [ref=e146] [cursor=pointer]:
+                  - img [ref=e147]
+              - paragraph [ref=e150]: ⚠️ LIVE MODE ACTIVE. Real API requests will be sent to GitHub/Gemini. Quotas will be consumed.
+              - generic [ref=e151]:
+                - generic [ref=e152]:
+                  - img [ref=e154]
+                  - generic [ref=e157]:
+                    - generic [ref=e158]: Uplink Status
+                    - generic [ref=e159]: UNTESTED
+                - button "Test Connection" [ref=e160] [cursor=pointer]
+            - generic [ref=e161]:
+              - generic [ref=e162]:
+                - generic [ref=e163]:
+                  - img [ref=e164]
+                  - generic [ref=e167]: Monthly Credits
+                - generic [ref=e168]: 50 / 50
+              - generic [ref=e170]:
+                - generic [ref=e171]:
+                  - img [ref=e172]
+                  - generic [ref=e176]: Neural Memory
+                - generic [ref=e177]: 0 items
+                - generic [ref=e178]:
+                  - img [ref=e179]
+                  - text: RAG Index Online
+        - generic [ref=e187]:
+          - generic [ref=e188]:
+            - generic [ref=e189]:
+              - img [ref=e190]
+              - heading "Copilot Agent Runtime" [level=3] [ref=e193]
+            - generic [ref=e194]:
+              - button "Reset Memory" [disabled] [ref=e195]:
+                - img [ref=e196]
+                - text: Reset Memory
+              - button [ref=e199] [cursor=pointer]:
+                - img [ref=e200]
+          - generic [ref=e203]:
+            - generic [ref=e204]:
+              - generic [ref=e205]:
+                - generic [ref=e206]: Node.js Sibling
+                - img [ref=e207]
+              - generic [ref=e213]: Standby
+            - generic [ref=e214]:
+              - generic [ref=e215]:
+                - generic [ref=e216]: Operation Mode
+                - img [ref=e218]
+              - generic [ref=e221]:
+                - img [ref=e222]
+                - generic [ref=e228]: MANAGED PROCESS
+            - generic:
+              - generic: Active Capabilities
+              - generic:
+                - button "File System Access":
+                  - generic:
+                    - img
+                    - text: File System Access
+                  - img
+                - button "Git Operations":
+                  - generic:
+                    - img
+                    - text: Git Operations
+                  - img
+                - button "Web Search":
+                  - generic:
+                    - img
+                    - text: Web Search
+                  - img
+    - generic: "BUILD: 13.7.14-DEBUG"
+```

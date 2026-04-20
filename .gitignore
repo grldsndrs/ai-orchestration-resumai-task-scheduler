@@ -1,0 +1,91 @@
+
+# Dependencies
+node_modules
+.pnp
+.pnp.js
+nexus-career-and-life-operations/
+
+# Environment variables
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Build outputs
+dist
+build
+out
+deploy.zip
+app.zip
+
+# Debug logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# System
+.DS_Store
+Thumbs.db
+dispatcher-state.json
+server/dispatcher-state.json
+dispatcher_state.json
+server/dispatcher_state.json
+server/data/
+deploy.zip
+
+
+# IDEs
+.vscode
+.idea
+
+# SSL / Security (Localhost Dev Certs)
+*.pem
+*.crt
+*.key
+
+# TypeScript
+*.tsbuildinfo
+
+# AI Studio / Nexus Ignored Content
+# Prevent large reference dumps from being uploaded
+public/*.md
+public/*.txt
+# Allow specific public files if needed (uncomment if you have a robots.txt)
+#!public/robots.txt
+
+# Copilot SDK local builds (if any)
+copilot-sdk/
+
+# Nexus Internal State (Calendar History Git Repo)
+.nexus/
+
+# --- RUNIT HYGIENE PROTOCOLS ---
+
+# 2. Automation Temporary Artifacts
+# Created by nexus-ingest.ps1 during zip extraction
+_temp_*
+zi??????
+
+# 3. Watcher Noise Filters
+# Prevent loops if Downloads folder is mapped incorrectly
+*.crdownload
+*.part
+Unconfirmed*
+
+# 4. Local Orchestration Scripts (Do Not Commit)
+# These scripts manage the environment and should not be part of the app source history
+scripts/ai-studio-watcher.ps1
+#scripts/frozen-flow.ps1
+scripts/hypervisor.ps1
+#scripts/nexus-*.ps1
+scripts/install-agent-stack.ps1
+scripts/launch-copilot.ps1
+scripts/reinstall-copilot.ps1
+scripts/setup-auth.ps1
+scripts/uninstall-copilot.ps1
+scripts/verify-copilot.ps1
+
+# Data directory
+data/

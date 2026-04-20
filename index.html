@@ -1,0 +1,93 @@
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <title>MSA Control Plane v13.7.1</title>
+    <!-- 1. Load Office.js -->
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+
+    <!-- 2. Load Tailwind CSS for instant styling -->
+    <link rel="stylesheet" href="/src/index.css">
+
+    <style>
+      /* RUNIT LAYOUT PROTOCOL: Strict Viewport Locking */
+      html, body { 
+        height: 100%; 
+        width: 100%; 
+        margin: 0; 
+        padding: 0; 
+        overflow: hidden; /* Prevent scroll on body, delegate to React app */
+        font-family: "Segoe UI", "Roboto", "Helvetica Neue", Arial, sans-serif; 
+        background-color: #05080e; 
+        color: #fff; 
+      }
+      
+      /* Ensure React Root fills the available space */
+      #root {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      
+      /* Emergency Error Overlay */
+      #fatal-error {
+        display: none;
+        position: fixed;
+        top: 0; left: 0; width: 100%; height: 100%;
+        background: #450a0a;
+        color: white;
+        z-index: 9999;
+        padding: 20px;
+        font-family: monospace;
+        white-space: pre-wrap;
+        overflow: auto;
+      }
+
+      /* Custom Scrollbar for WebKit */
+      ::-webkit-scrollbar { width: 8px; height: 8px; }
+      ::-webkit-scrollbar-track { background: #0f172a; }
+      ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+      ::-webkit-scrollbar-thumb:hover { background: #475569; }
+    </style>
+  
+<script>
+  // GLOBAL ERROR TRAP
+  // Catches syntax errors or failed imports (like index.tsx failing)
+  window.addEventListener('error', function(event) {
+    const errorBox = document.getElementById('fatal-error');
+    if (errorBox) {
+      errorBox.style.display = 'block';
+      errorBox.textContent += `[FATAL] ${event.message}\n   at ${event.filename}:${event.lineno}\n\n`;
+      // Hide the spinner if we crashed
+      const loader = document.getElementById('loader');
+      if(loader) loader.style.display = 'none';
+    }
+  });
+</script>
+</head>
+  <body>
+    <div id="fatal-error"></div>
+    <div id="root">
+        <!-- FALLBACK LOADER: Visible only if React fails to mount -->
+        <div id="loader" style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; background-color: #05080e; color: #64748b;">
+            <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="animation: spin 3s linear infinite; margin-bottom: 1rem; opacity: 0.5;">
+                <path d="M12 2v4"></path><path d="m16.2 7.8 2.9-2.9"></path><path d="M18 12h4"></path><path d="m16.2 16.2 2.9 2.9"></path><path d="M12 18v4"></path><path d="m4.9 19.1 2.9-2.9"></path><path d="M2 12h4"></path><path d="m4.9 4.9 2.9 2.9"></path>
+            </svg>
+            <div style="font-family: monospace; font-size: 10px; letter-spacing: 2px;">SYSTEM INITIALIZING</div>
+            <div style="font-family: monospace; font-size: 9px; margin-top: 10px; color: #334155;">Waiting for Office.js...</div>
+            <style>@keyframes spin { 100% { transform: rotate(360deg); } }</style>
+        </div>
+    </div>
+    <script type="module" src="/index.tsx"></script>
+  </body>
+</html>

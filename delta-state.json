@@ -1,0 +1,3 @@
+{
+  "analyst-folder-id": "https://graph.microsoft.com/v1.0/me/mailFolders/analyst-folder-id/messages/delta?$deltatoken=456"
+}

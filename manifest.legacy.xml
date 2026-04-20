@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Manifest for MSA Control Plane -->
+<OfficeApp 
+  xmlns="http://schemas.microsoft.com/office/appforoffice/1.1" 
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" 
+  xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0" 
+  xmlns:mailapp="http://schemas.microsoft.com/office/mailappversionoverrides" 
+  xsi:type="MailApp">
+  
+  <Id>c1234567-89ab-cdef-0123-456789abcdef</Id>
+  <Version>13.7.8.0</Version>
+  <ProviderName>MSA</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="MSA Control Plane" />
+  <Description DefaultValue="Advanced AI-powered workflow automation for Outlook" />
+  <IconUrl DefaultValue="https://127.0.0.1:3000/assets/icon-64.png" />
+  <HighResolutionIconUrl DefaultValue="https://127.0.0.1:3000/assets/icon-128.png" />
+  <SupportUrl DefaultValue="https://127.0.0.1:3000/support" />
+  
+  <Hosts>
+    <Host Name="Mailbox" />
+  </Hosts>
+  
+  <Requirements>
+    <Sets>
+      <Set Name="Mailbox" MinVersion="1.1" />
+    </Sets>
+  </Requirements>
+  
+  <FormSettings>
+    <Form xsi:type="ItemRead">
+      <DesktopSettings>
+        <SourceLocation DefaultValue="https://127.0.0.1:3000/index.html?v=13.7.8.0" />
+        <RequestedHeight>250</RequestedHeight>
+      </DesktopSettings>
+    </Form>
+  </FormSettings>
+  
+  <Permissions>ReadWriteMailbox</Permissions>
+  
+  <Rule xsi:type="RuleCollection" Mode="And">
+    <Rule xsi:type="ItemIs" ItemType="Message" FormType="Read" />
+  </Rule>
+  
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Description resid="AppDescription" />
+    <Requirements>
+      <bt:Sets DefaultMinVersion="1.1">
+        <bt:Set Name="Mailbox" />
+      </bt:Sets>
+    </Requirements>
+    <Hosts>
+      <Host xsi:type="MailHost">
+        <DesktopFormFactor>
+          <FunctionFile resid="FunctionFile.Url" />
+          
+          <!-- Message Read Surface -->
+          <ExtensionPoint xsi:type="MessageReadCommandSurface">
+            <OfficeTab id="TabDefault">
+              <Group id="GroupMSA">
+                <Label resid="GroupMSA.Label" />
+                <Control xsi:type="Button" id="btnOpenControlPlane">
+                  <Label resid="btnOpenControlPlane.Label" />
+                  <Supertip>
+                    <Title resid="btnOpenControlPlane.Title" />
+                    <Description resid="btnOpenControlPlane.Desc" />
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Icon.16x16" />
+                    <bt:Image size="32" resid="Icon.32x32" />
+                    <bt:Image size="80" resid="Icon.80x80" />
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <SourceLocation resid="Taskpane.Url" />
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+    
+    <Resources>
+      <bt:Images>
+        <bt:Image id="Icon.16x16" DefaultValue="https://127.0.0.1:3000/assets/icon-16.png" />
+        <bt:Image id="Icon.32x32" DefaultValue="https://127.0.0.1:3000/assets/icon-32.png" />
+        <bt:Image id="Icon.64x64" DefaultValue="https://127.0.0.1:3000/assets/icon-64.png" />
+        <bt:Image id="Icon.80x80" DefaultValue="https://127.0.0.1:3000/assets/icon-80.png" />
+      </bt:Images>
+      <bt:Urls>
+        <bt:Url id="FunctionFile.Url" DefaultValue="https://127.0.0.1:3000/commands.html?v=13.7.8.0" />
+        <bt:Url id="Taskpane.Url" DefaultValue="https://127.0.0.1:3000/index.html?v=13.7.8.0" />
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="GroupMSA.Label" DefaultValue="MSA Control" />
+        <bt:String id="btnOpenControlPlane.Label" DefaultValue="Open Control Plane" />
+        <bt:String id="btnOpenControlPlane.Title" DefaultValue="Launch MSA Control Plane" />
+        
+        <bt:String id="GroupRAG.Label" DefaultValue="RAG Ingestion" />
+        <bt:String id="btnAssimilate.Label" DefaultValue="Assimilate" />
+        <bt:String id="btnAssimilate.Title" DefaultValue="Ingest Email to RAG" />
+        <bt:String id="btnSyncGitHub.Label" DefaultValue="Sync GitHub" />
+        <bt:String id="btnSyncGitHub.Title" DefaultValue="Sync Repository State" />
+        
+        <bt:String id="GroupJAS.Label" DefaultValue="JAS Workflow" />
+        <bt:String id="btnForensics.Label" DefaultValue="Forensics" />
+        <bt:String id="btnForensics.Title" DefaultValue="Run JAS Forensics" />
+        <bt:String id="btnDebate.Label" DefaultValue="Debate" />
+        <bt:String id="btnDebate.Title" DefaultValue="Initiate JAS Debate" />
+        
+        <bt:String id="GroupLazarus.Label" DefaultValue="Lazarus Workflow" />
+        <bt:String id="btnModernize.Label" DefaultValue="Modernize" />
+        <bt:String id="btnModernize.Title" DefaultValue="Legacy Code Modernization" />
+        <bt:String id="moduleLabel" DefaultValue="MSA Nexus" />
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="AppDescription" DefaultValue="Advanced AI-powered workflow automation for Outlook" />
+        <bt:String id="btnOpenControlPlane.Desc" DefaultValue="Open the main MSA Control Plane taskpane for advanced AI operations." />
+        <bt:String id="btnAssimilate.Desc" DefaultValue="Ingest the current email content into the RAG system for context-aware processing." />
+        <bt:String id="btnSyncGitHub.Desc" DefaultValue="Synchronize the RAG state with the latest GitHub repository changes." />
+        <bt:String id="btnForensics.Desc" DefaultValue="Analyze the current email thread for forensic insights using the JAS engine." />
+        <bt:String id="btnDebate.Desc" DefaultValue="Start an AI-driven debate on the current topic to explore multiple perspectives." />
+        <bt:String id="btnModernize.Desc" DefaultValue="Apply Lazarus AI patterns to modernize legacy code snippets found in the email." />
+      </bt:LongStrings>
+    </Resources>
+    
+    <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides/1.1" xsi:type="VersionOverridesV1_1">
+      <Requirements>
+        <bt:Sets DefaultMinVersion="1.1">
+          <bt:Set Name="Mailbox" />
+        </bt:Sets>
+      </Requirements>
+      <Hosts>
+        <Host xsi:type="MailHost">
+          <DesktopFormFactor>
+            <FunctionFile resid="FunctionFile.Url" />
+            
+            <!-- Message Read Surface (Mirrored from V1_0) -->
+            <ExtensionPoint xsi:type="MessageReadCommandSurface">
+              <OfficeTab id="TabDefault">
+                <Group id="GroupMSA">
+                  <Label resid="GroupMSA.Label" />
+                  <Control xsi:type="Button" id="btnOpenControlPlane">
+                    <Label resid="btnOpenControlPlane.Label" />
+                    <Supertip>
+                      <Title resid="btnOpenControlPlane.Title" />
+                      <Description resid="btnOpenControlPlane.Desc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="Icon.16x16" />
+                      <bt:Image size="32" resid="Icon.32x32" />
+                      <bt:Image size="80" resid="Icon.80x80" />
+                    </Icon>
+                    <Action xsi:type="ShowTaskpane">
+                      <SourceLocation resid="Taskpane.Url" />
+                    </Action>
+                  </Control>
+                </Group>
+              </OfficeTab>
+            </ExtensionPoint>
+            
+            <!-- Module Extension Point (V1_1 Only) -->
+            <ExtensionPoint xsi:type="Module">
+              <SourceLocation resid="Taskpane.Url" />
+              <Label resid="moduleLabel" />
+              <CommandSurface>
+                <CustomTab id="TabDefault">
+                  <Group id="GroupMSA">
+                    <Label resid="GroupMSA.Label" />
+                    <Control xsi:type="Button" id="btnOpenControlPlane">
+                      <Label resid="btnOpenControlPlane.Label" />
+                      <Supertip>
+                        <Title resid="btnOpenControlPlane.Title" />
+                        <Description resid="btnOpenControlPlane.Desc" />
+                      </Supertip>
+                      <Icon>
+                        <bt:Image size="16" resid="Icon.16x16" />
+                        <bt:Image size="32" resid="Icon.32x32" />
+                        <bt:Image size="80" resid="Icon.80x80" />
+                      </Icon>
+                      <Action xsi:type="ShowTaskpane">
+                        <SourceLocation resid="Taskpane.Url" />
+                      </Action>
+                    </Control>
+                  </Group>
+                  <Label resid="moduleLabel" />
+                </CustomTab>
+              </CommandSurface>
+            </ExtensionPoint>
+            
+          </DesktopFormFactor>
+        </Host>
+      </Hosts>
+    </VersionOverrides>
+    
+  </VersionOverrides>
+</OfficeApp>

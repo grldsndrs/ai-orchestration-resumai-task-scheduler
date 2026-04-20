@@ -1,0 +1,3 @@
+@echo off
+echo Applying Azure Configuration...
+call az webapp config set --resource-group rg-resumay-production --name app-resumay-prod-resum-AI-task-Scheduler --linux-fx-version "NODE|20-lts" --startup-file "npm start"

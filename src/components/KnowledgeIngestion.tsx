@@ -1,0 +1,1094 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Database, FolderSync, Cloud, Code, BrainCircuit, RefreshCw, CheckCircle, LogIn, HardDrive, MessageSquare, ShieldAlert } from 'lucide-react';
+import Distributor from '../services/Distributor';
+
+type LogEntry = {timestamp: string, message: string, type: 'info' | 'success' | 'warning' | 'error'};
+
+let globalDiscoveryLog: LogEntry[] = [];
+try {
+  const saved = sessionStorage.getItem('discoveryLog');
+  if (saved) globalDiscoveryLog = JSON.parse(saved);
+} catch (e) {}
+
+let globalUploadState = {
+  isUploading: false,
+  isEmbedding: false,
+  isPaused: false,
+  uploadStatus: null as string | null,
+  failedFiles: [] as {name: string, error: string}[],
+  cancelUpload: false,
+  queuedFiles: [] as File[],
+  pendingTasks: [] as {chunkObj: any, sourceName: string, sourceType: string}[]
+};
+
+const logListeners = new Set<React.Dispatch<React.SetStateAction<LogEntry[]>>>();
+const uploadStateListeners = new Set<React.Dispatch<React.SetStateAction<typeof globalUploadState>>>();
+
+const addGlobalLog = (message: string, type: 'info' | 'success' | 'warning' | 'error' = 'info') => {
+  globalDiscoveryLog = [{timestamp: new Date().toLocaleTimeString(), message, type}, ...globalDiscoveryLog].slice(0, 50);
+  sessionStorage.setItem('discoveryLog', JSON.stringify(globalDiscoveryLog));
+  logListeners.forEach(l => l([...globalDiscoveryLog]));
+};
+
+const updateGlobalUploadState = (updates: Partial<typeof globalUploadState>) => {
+  globalUploadState = { ...globalUploadState, ...updates };
+  uploadStateListeners.forEach(l => l({...globalUploadState}));
+};
+
+export default function KnowledgeIngestion() {
+  const [activeTab, setActiveTab] = useState<'resume' | 'stack' | 'vso' | 'kaggle' | 'database'>('stack');
+  
+  // Stack Exchange State
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string>('');
+  const [isIngesting, setIsIngesting] = useState(false);
+  const [ingestStatus, setIngestStatus] = useState<string | null>(null);
+  const [autoSync, setAutoSync] = useState(true);
+
+  // Database State
+  const [dbVectors, setDbVectors] = useState<any[]>([]);
+  const [isFetchingDb, setIsFetchingDb] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
+
+  const fetchDatabase = async () => {
+    setIsFetchingDb(true);
+    setDbError(null);
+    try {
+      const res = await fetch('/api/vector/all');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.status === 'SUCCESS') {
+        setDbVectors(data.vectors);
+      } else {
+        throw new Error(data.reason);
+      }
+    } catch (e: any) {
+      setDbError(e.message);
+    }
+    setIsFetchingDb(false);
+  };
+
+  useEffect(() => {
+    if (activeTab === 'database') {
+      fetchDatabase();
+    }
+  }, [activeTab]);
+
+  const [discoveryLog, setDiscoveryLog] = useState(globalDiscoveryLog);
+  const [uploadState, setUploadState] = useState(globalUploadState);
+  const [queueStatus, setQueueStatus] = useState<any>(null);
+
+  const [selectedToParse, setSelectedToParse] = useState<Set<string>>(new Set());
+  const [selectedToEmbed, setSelectedToEmbed] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (uploadState.queuedFiles.length > 0) {
+      setSelectedToParse(prev => {
+        const next = new Set(prev);
+        let changed = false;
+        uploadState.queuedFiles.forEach(f => {
+          if (!next.has(f.name)) {
+            next.add(f.name);
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    }
+  }, [uploadState.queuedFiles]);
+
+  useEffect(() => {
+    if (uploadState.pendingTasks.length > 0) {
+      setSelectedToEmbed(prev => {
+        const next = new Set(prev);
+        let changed = false;
+        uploadState.pendingTasks.forEach(t => {
+          if (!next.has(t.sourceName)) {
+            next.add(t.sourceName);
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    }
+  }, [uploadState.pendingTasks]);
+
+  useEffect(() => {
+    logListeners.add(setDiscoveryLog);
+    uploadStateListeners.add(setUploadState);
+    
+    // Poll the distributor status to show progress to the user
+    const interval = setInterval(() => {
+      setQueueStatus(Distributor.getInstance().getStatus());
+    }, 1000);
+
+    return () => {
+      logListeners.delete(setDiscoveryLog);
+      uploadStateListeners.delete(setUploadState);
+      clearInterval(interval);
+    };
+  }, []);
+
+  const { isUploading, isEmbedding, isPaused, uploadStatus, failedFiles, pendingTasks } = uploadState;
+
+  const addLog = addGlobalLog;
+
+  const processTriageAndAppend = async (chunkObj: any, sourceName: string, sourceType: 'DOCUMENT' | 'STACK_EXCHANGE' | 'REPOSITORY' = 'DOCUMENT') => {
+    try {
+      addLog(`Analyzing ${sourceName} for skills...`, 'info');
+      
+      const metadata = { ...chunkObj.metadata, sourceType };
+      
+      // We pass postProcess instructions so the Distributor can finish the job even if the UI reloads
+      const triageResult = await Distributor.getInstance().dispatch('TRIAGE', chunkObj.text, {
+        ...metadata,
+        postProcess: {
+          action: 'PROCESS_TRIAGE',
+          sourceName,
+          sourceType,
+          contentHash: chunkObj.metadata?.contentHash,
+          chunkMetadata: chunkObj.metadata,
+          rawText: chunkObj.text
+        }
+      }, 'NORMAL');
+      
+      let triageData = triageResult;
+      if (triageResult && triageResult.text) {
+        try {
+          triageData = JSON.parse(triageResult.text);
+        } catch (e: any) {
+          console.error(`Failed to parse triage result for ${sourceName}. Raw text:`, triageResult.text);
+          addLog(`Failed to parse triage result for ${sourceName}: ${e.message}`, 'warning');
+          return;
+        }
+      } else if (typeof triageResult === 'string') {
+        try {
+          triageData = JSON.parse(triageResult);
+        } catch (e: any) {
+          console.error(`Failed to parse triage result for ${sourceName}. Raw string:`, triageResult);
+          addLog(`Failed to parse triage result for ${sourceName}: ${e.message}`, 'warning');
+          return;
+        }
+      }
+
+      const nodes = Array.isArray(triageData) ? triageData : (triageData ? [triageData] : []);
+      
+      if (nodes.length === 0) {
+        addLog(`No definitive skills or blocks identified in ${sourceName}. (AI returned empty set for ${chunkObj.text.length} chars)`, 'info');
+        console.log(`[Triage] AI returned empty array for ${sourceName}. Raw text length: ${chunkObj.text.length}`);
+        return;
+      }
+
+      for (const skillNode of nodes) {
+        if (!skillNode || !skillNode.id) continue;
+
+        addLog(`Identified: ${skillNode.label} (${skillNode.id})`, 'success');
+
+        const textToEmbed = `Type: ${skillNode.type || 'skill'}
+Label: ${skillNode.label}
+Aliases: ${(skillNode.aliases || []).join(', ')}
+Description: ${skillNode.description}
+Tags: ${(skillNode.tags || []).join(', ')}
+Evidence: ${skillNode.evidenceSnippet}
+Attributes: ${JSON.stringify(skillNode.attributes || {})}
+Persona: ${JSON.stringify(skillNode.persona || {})}`;
+
+        const enrichedNode = {
+          ...skillNode,
+          sourceFile: sourceName,
+          sourceType: sourceType,
+          contentHash: chunkObj.metadata?.contentHash
+        };
+
+        const stableId = `${skillNode.id}_${chunkObj.metadata?.contentHash || 'legacy'}`;
+
+        // Pass postProcess instructions for the embedding task
+        const embedding = await Distributor.getInstance().dispatch('EMBEDDING', textToEmbed, {
+          postProcess: {
+            action: 'UPSERT_VECTOR',
+            enrichedNode,
+            vectorData: {
+              id: stableId,
+              text: textToEmbed,
+              metadata: {
+                source: 'expertise',
+                skillId: skillNode.id,
+                type: skillNode.type,
+                label: skillNode.label,
+                contentHash: chunkObj.metadata?.contentHash,
+                attributes: skillNode.attributes,
+                persona: skillNode.persona,
+                aliases: skillNode.aliases,
+                tags: skillNode.tags,
+                description: skillNode.description,
+                evidenceSnippet: skillNode.evidenceSnippet,
+                rawText: chunkObj.text,
+                ...chunkObj.metadata
+              }
+            }
+          }
+        }, 'NORMAL');
+
+        // Note: The Distributor will now handle the actual fetch calls via postProcess
+        // but we still do it here for the immediate UI session if it didn't reload.
+        // Actually, to avoid double-upserting, we should let the Distributor handle it exclusively,
+        // OR we can just rely on the Distributor's postProcess and not await the upsert here.
+        // But since we want the UI to show "Appended to Git Node", we can just let the Distributor do it
+        // and we can just log success here. The backend upsert is idempotent anyway.
+        
+        // We'll let the Distributor's postProcess handle the actual network calls to avoid duplication.
+        // The postProcess runs synchronously before resolve() is called.
+        
+        addLog(`Appended to Git Node: ${skillNode.id}.json`, 'success');
+      }
+    } catch (err: any) {
+      addLog(`Error processing ${sourceName}: ${err.message}`, 'error');
+    }
+  };
+
+  const cancelUpload = () => {
+    updateGlobalUploadState({ cancelUpload: true, uploadStatus: "Operation cancelling..." });
+  };
+
+  const pauseEmbedding = () => {
+    updateGlobalUploadState({ isPaused: true, uploadStatus: "Pausing embedding..." });
+  };
+
+  const handleEmbedSelected = async () => {
+    if (globalUploadState.isEmbedding) return;
+    
+    const tasksToEmbed = globalUploadState.pendingTasks.filter(t => selectedToEmbed.has(t.sourceName));
+    if (tasksToEmbed.length === 0) return;
+
+    updateGlobalUploadState({
+      isEmbedding: true,
+      cancelUpload: false,
+      isPaused: false,
+      uploadStatus: `Queuing ${tasksToEmbed.length} chunks via Distributor batch...`
+    });
+
+    const executionPromises = tasksToEmbed.map(async (task) => {
+        if (globalUploadState.cancelUpload || globalUploadState.isPaused) {
+            return;
+        }
+
+        try {
+            await processTriageAndAppend(task.chunkObj, task.sourceName, task.sourceType as any);
+            
+            // Remove processed task gracefully on resolution
+            const currentTasks = globalUploadState.pendingTasks.filter(t => t !== task);
+            updateGlobalUploadState({ pendingTasks: currentTasks });
+        } catch (e) {
+            console.error("Task execution failed", e);
+        }
+    });
+
+    // Wait for all the distributed tasks to settle via the Distributor network
+    await Promise.all(executionPromises);
+
+    if (globalUploadState.cancelUpload) {
+      updateGlobalUploadState({ isEmbedding: false, uploadStatus: "Embedding cancelled." });
+    } else if (globalUploadState.isPaused) {
+      updateGlobalUploadState({ isEmbedding: false, uploadStatus: "Embedding paused." });
+    } else {
+      updateGlobalUploadState({ isEmbedding: false, uploadStatus: "Embedding complete.", isPaused: false });
+    }
+  };
+
+  const handleFileSelect = (files: File[]) => {
+      // Just enqueue them
+      const newFiles = [...globalUploadState.queuedFiles, ...files];
+      updateGlobalUploadState({ queuedFiles: newFiles });
+  };
+
+  const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+      const target = event.target;
+      const files = target.files ? Array.from(target.files) : [];
+      if (files.length === 0) return;
+      handleFileSelect(files);
+      if ('value' in event.target) {
+          event.target.value = '';
+      }
+  };
+
+  const handleParseSelected = async () => {
+    if (globalUploadState.isUploading) return;
+    
+    const filesToParse = globalUploadState.queuedFiles.filter(f => selectedToParse.has(f.name));
+    if (filesToParse.length === 0) return;
+
+    updateGlobalUploadState({
+      isUploading: true,
+      cancelUpload: false,
+      failedFiles: [],
+      uploadStatus: `Uploading and parsing ${filesToParse.length} file(s)...`
+    });
+
+    let successCount = 0;
+    const currentFailures: {name: string, error: string}[] = [];
+    let remainingFiles = [...globalUploadState.queuedFiles];
+
+    for (let i = 0; i < filesToParse.length; i++) {
+      if (globalUploadState.cancelUpload) {
+        addLog("Upload cancelled by user.", "warning");
+        break;
+      }
+      
+      const file = filesToParse[i];
+      
+      if (file.size === 0) {
+        currentFailures.push({ name: file.name, error: "0-byte file" });
+        remainingFiles = remainingFiles.filter(f => f !== file);
+        updateGlobalUploadState({ queuedFiles: remainingFiles });
+        continue;
+      }
+
+      const formData = new FormData();
+      formData.append('file', file);
+
+      try {
+        const res = await fetch('/api/ingest/file', {
+          method: 'POST',
+          body: formData,
+        });
+        const data = await res.json();
+        
+        let fileQueueMatches = remainingFiles.filter(f => f.name === file.name);
+        // Only strip out one instance (the one we just processed) in case duplicates with same name exist
+        const idxMatched = remainingFiles.indexOf(file);
+        if (idxMatched > -1) remainingFiles.splice(idxMatched, 1);
+
+        if (data.status === 'SUCCESS') {
+          const chunks = data.chunks || [];
+          const newTasks = [];
+          for (const chunkObj of chunks) {
+            if (globalUploadState.cancelUpload) break;
+            newTasks.push({ chunkObj, sourceName: file.name, sourceType: 'DOCUMENT' });
+          }
+          if (!globalUploadState.cancelUpload) {
+            updateGlobalUploadState({ 
+                pendingTasks: [...globalUploadState.pendingTasks, ...newTasks],
+                queuedFiles: [...remainingFiles]
+            });
+            successCount++;
+          }
+        } else {
+          currentFailures.push({ name: file.name, error: data.error || "Unknown server error" });
+          updateGlobalUploadState({ queuedFiles: [...remainingFiles] });
+        }
+      } catch (e: any) {
+        currentFailures.push({ name: file.name, error: e.message || "Network error" });
+        const idxMatched = remainingFiles.indexOf(file);
+        if (idxMatched > -1) remainingFiles.splice(idxMatched, 1);
+        updateGlobalUploadState({ queuedFiles: [...remainingFiles] });
+      }
+    }
+
+    if (globalUploadState.cancelUpload) {
+        updateGlobalUploadState({ isUploading: false, uploadStatus: "Parse cancelled." });
+    } else {
+        updateGlobalUploadState({
+          failedFiles: currentFailures,
+          uploadStatus: `Parse complete. Handled ${successCount} files. ${currentFailures.length > 0 ? `Failed: ${currentFailures.length}` : ''}`,
+          isUploading: false
+        });
+    }
+  };
+
+  // VSO State
+  const [isVsoIngesting, setIsVsoIngesting] = useState(false);
+  const [vsoStatus, setVsoStatus] = useState<string | null>(null);
+
+  const handleVsoIngest = async () => {
+    setIsVsoIngesting(true);
+    setVsoStatus("Connecting to Azure DevOps...");
+    let queuedCount = 0;
+    try {
+      const res = await fetch('/api/vso/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+
+      if (!res.body) throw new Error("ReadableStream not supported in this browser.");
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const data = JSON.parse(line);
+            
+            if (data.type === 'progress') {
+              setVsoStatus(`${data.message}`);
+              addLog(data.message, 'info');
+            } else if (data.type === 'chunk') {
+              const chunkObj = data.chunk;
+              processTriageAndAppend(chunkObj, chunkObj.metadata?.path || chunkObj.metadata?.repo || 'VSO Item', 'REPOSITORY');
+              queuedCount++;
+            } else if (data.type === 'error') {
+              setVsoStatus(`Error: ${data.message}`);
+            } else if (data.type === 'done') {
+              setVsoStatus(`Successfully queued ${queuedCount} chunks of Azure DevOps history and code for embedding.`);
+            }
+          } catch (e) {
+            console.warn("Failed to parse stream line:", line, e);
+          }
+        }
+      }
+    } catch (e: any) {
+      setVsoStatus(`Error: ${e.message}`);
+    }
+    setIsVsoIngesting(false);
+  };
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS' && event.data?.provider === 'stackexchange') {
+        setAccessToken(event.data.token);
+      }
+    };
+    window.addEventListener('message', handleMessage);
+
+    // Prevent default drag behaviors globally to stop files from opening in the browser
+    const preventDefault = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener('dragover', preventDefault);
+    window.addEventListener('drop', preventDefault);
+
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      window.removeEventListener('dragover', preventDefault);
+      window.removeEventListener('drop', preventDefault);
+    };
+  }, []);
+
+  const handleStackLogin = async () => {
+    const authWindow = window.open('', 'oauth_popup', 'width=600,height=700');
+    if (!authWindow) {
+      alert('Popup blocked. Please allow popups for this site.');
+      return;
+    }
+    try {
+      // Force 127.0.0.1 for local dev to match Stack Apps OAuth domain, otherwise use origin
+      const origin = window.location.origin.replace('localhost', '127.0.0.1');
+      const redirectUri = `${origin}/api/auth/stackexchange/callback`;
+      const res = await fetch(`/api/auth/stackexchange/url?redirect_uri=${encodeURIComponent(redirectUri)}`);
+      const data = await res.json();
+      if (data.url) {
+        authWindow.location.href = data.url;
+      } else {
+        authWindow.close();
+      }
+    } catch (e) {
+      console.error("Login error", e);
+      authWindow.close();
+    }
+  };
+
+  const handleStackIngest = async () => {
+    if (!userId) return alert("Please enter your Stack Exchange User ID.");
+    setIsIngesting(true);
+    setIngestStatus("Fetching complete interactions across 21 sites... this may take a minute.");
+    try {
+      const res = await fetch('/api/stackexchange/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, accessToken })
+      });
+      
+      const contentType = res.headers.get('content-type');
+      if (!contentType || !contentType.includes('application/json')) {
+        const text = await res.text();
+        throw new Error(`Server returned non-JSON response (Status: ${res.status}). This usually indicates a timeout or proxy error. Response snippet: ${text.substring(0, 100)}...`);
+      }
+
+      const data = await res.json();
+      if (data.status === 'SUCCESS') {
+        const chunks = data.chunks || [];
+        setIngestStatus(`Fetched ${chunks.length} chunks. Dispatching to AI for triage and embedding...`);
+        
+        let indexedCount = 0;
+        for (const chunkObj of chunks) {
+            try {
+                await processTriageAndAppend(chunkObj, 'StackExchange', 'STACK_EXCHANGE');
+                indexedCount++;
+                setIngestStatus(`Processed ${indexedCount}/${chunks.length} chunks...`);
+            } catch (err: any) {
+                console.warn(`Failed to process chunk ${chunkObj.id}:`, err);
+            }
+        }
+        setIngestStatus(`Successfully processed ${indexedCount} chunks of evidence. Periodic sync is ${autoSync ? 'enabled' : 'disabled'}.`);
+      } else {
+        setIngestStatus(`Error: ${data.error}`);
+      }
+    } catch (e: any) {
+      setIngestStatus(`Error: ${e.message}`);
+    }
+    setIsIngesting(false);
+  };
+
+  return (
+    <div className="h-full overflow-y-auto p-6 bg-slate-900 text-slate-200">
+      <div className="max-w-5xl mx-auto space-y-6">
+        
+        <div className="flex justify-between items-end">
+          <div>
+            <h1 className="text-2xl font-bold text-white flex items-center gap-2">
+              <Database className="text-emerald-400" />
+              Knowledge Base & RAG Ingestion
+            </h1>
+            <p className="text-slate-400 mt-2 text-sm">
+              Manage the data sources that power your Resume RAG and Evidence RAG.
+            </p>
+          </div>
+          
+          {/* Distributor Real-time Status */}
+          {queueStatus && (queueStatus.inboxCount > 0 || queueStatus.latchCount > 0 || isUploading) && (
+             <div className="bg-slate-800 border border-slate-700 rounded-lg p-3 text-xs flex items-center gap-4">
+                <div className="flex flex-col">
+                  <span className="text-slate-400 font-semibold uppercase">Queue Size</span>
+                  <span className="text-white font-mono text-lg">{queueStatus.inboxCount + queueStatus.latchCount}</span>
+                </div>
+                <div className="h-8 w-px bg-slate-700"></div>
+                <div className="flex flex-col">
+                  <span className="text-slate-400 font-semibold uppercase">Est. Time</span>
+                  <span className="text-emerald-400 font-mono text-lg">
+                    {Math.ceil(((queueStatus.inboxCount + queueStatus.latchCount) * 30) / 60)}m
+                  </span>
+                </div>
+                <div className="h-8 w-px bg-slate-700"></div>
+                <div className="flex flex-col">
+                  <span className="text-slate-400 font-semibold uppercase">Clock</span>
+                  <div className="w-16 h-2 bg-slate-900 rounded-full mt-2 overflow-hidden relative">
+                    <div className="h-full bg-emerald-500 transition-all duration-1000 ease-linear" style={{ width: `${queueStatus.pctComplete}%` }}></div>
+                  </div>
+                </div>
+             </div>
+          )}
+        </div>
+
+        {/* Tabs */}
+        <div className="flex space-x-2 border-b border-slate-700 mb-6">
+          <button onClick={() => setActiveTab('resume')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activeTab === 'resume' ? 'border-emerald-500 text-emerald-400' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+            <div className="flex items-center gap-2"><HardDrive size={16}/> Resume RAG (Local/OneDrive)</div>
+          </button>
+          <button onClick={() => setActiveTab('stack')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activeTab === 'stack' ? 'border-indigo-500 text-indigo-400' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+            <div className="flex items-center gap-2"><MessageSquare size={16}/> Stack Exchange</div>
+          </button>
+          <button onClick={() => setActiveTab('vso')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activeTab === 'vso' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+            <div className="flex items-center gap-2"><Code size={16}/> Visual Studio Online</div>
+          </button>
+          <button onClick={() => setActiveTab('kaggle')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activeTab === 'kaggle' ? 'border-cyan-500 text-cyan-400' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+            <div className="flex items-center gap-2"><BrainCircuit size={16}/> Kaggle</div>
+          </button>
+          <button onClick={() => setActiveTab('database')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activeTab === 'database' ? 'border-purple-500 text-purple-400' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+            <div className="flex items-center gap-2"><Database size={16}/> Vector DB</div>
+          </button>
+        </div>
+
+        {/* Tab Content */}
+        <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-6">
+          
+          {activeTab === 'resume' && (
+            <div className="space-y-4 animate-in fade-in">
+              <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+                <FolderSync className="text-emerald-400" /> Local & OneDrive Sync
+              </h2>
+              <p className="text-sm text-slate-400">
+                Upload your historical artifacts to build the Resume RAG. Supported formats: .pdf, .docx, .txt, .md, .xmind, .mmap, .map, .xlsx, .pptx, .url, .html.
+              </p>
+              <div 
+                className="p-8 border-2 border-dashed border-slate-600 rounded-lg bg-slate-900/50 flex flex-col items-center justify-center text-center space-y-4 hover:border-emerald-500/50 transition-colors relative"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onDrop={async (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  
+                  const items = e.dataTransfer.items;
+                  if (items && items.length > 0) {
+                    const files: File[] = [];
+                    
+                    const traverseFileTree = async (item: any, path: string = '') => {
+                      if (item.isFile) {
+                        const file = await new Promise<File>((resolve) => item.file(resolve));
+                        files.push(file);
+                      } else if (item.isDirectory) {
+                        const dirReader = item.createReader();
+                        
+                        const readAllEntries = async () => {
+                          let allEntries: any[] = [];
+                          let readEntries = async () => {
+                            const entries = await new Promise<any[]>((resolve) => dirReader.readEntries(resolve));
+                            if (entries.length > 0) {
+                              allEntries = allEntries.concat(entries);
+                              await readEntries();
+                            }
+                          };
+                          await readEntries();
+                          return allEntries;
+                        };
+                        
+                        const entries = await readAllEntries();
+                        for (const entry of entries) {
+                          await traverseFileTree(entry, path + item.name + "/");
+                        }
+                      }
+                    };
+
+                    for (let i = 0; i < items.length; i++) {
+                      const item = items[i].webkitGetAsEntry();
+                      if (item) {
+                        await traverseFileTree(item);
+                      }
+                    }
+                    
+                    if (files.length > 0) {
+                      handleFileUpload({ target: { files } } as any);
+                    }
+                  } else if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    handleFileUpload({ target: { files: Array.from(e.dataTransfer.files) } } as any);
+                  }
+                }}
+              >
+                <Cloud size={48} className="text-slate-500" />
+                <div className="text-sm text-slate-300">
+                  Drag and drop files here, or click to browse.
+                  <br/>
+                  <span className="text-xs text-slate-500 mt-2 block">Mind maps will be parsed to extract all text, notes, and comments.</span>
+                </div>
+                
+                <input 
+                  type="file" 
+                  multiple 
+                  accept=".pdf,.docx,.txt,.md,.xmind,.mmap,.map,.mmp,.png,.jpg,.jpeg,.gif,.svg,.xlsx,.xlsm,.xlsb,.pptx,.url,.html,.htm,.xmt,.r,.m,.vpp,.rtf"
+                  onChange={handleFileUpload}
+                  className={`absolute inset-0 w-full h-full opacity-0 cursor-pointer ${isUploading ? 'cursor-not-allowed' : ''}`}
+                />
+                
+                <div className="flex gap-2">
+                  <button 
+                    disabled={isUploading}
+                    className="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-white px-6 py-2 rounded-lg text-sm transition-colors pointer-events-none"
+                  >
+                    {isUploading ? 'Parsing...' : 'Browse Files'}
+                  </button>
+
+                  {(isUploading || isEmbedding || (pendingTasks && pendingTasks.length > 0) || (uploadState.queuedFiles.length > 0)) && (
+                    <button 
+                      onClick={(e) => { e.stopPropagation(); cancelUpload(); }}
+                      className="bg-rose-600 hover:bg-rose-500 text-white px-6 py-2 rounded-lg text-sm transition-colors z-10 relative pointer-events-auto"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Lists Layout */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 relative z-10">
+                {/* Queue List (Files to Parse) */}
+                <div className="bg-slate-900/50 border border-slate-700 rounded-lg p-4 flex flex-col">
+                  <h3 className="text-md font-semibold text-white mb-2 flex justify-between items-center">
+                    <span>Files to Parse ({uploadState.queuedFiles.length})</span>
+                    <div className="flex gap-2 text-xs">
+                      <button onClick={() => setSelectedToParse(new Set(uploadState.queuedFiles.map(f => f.name)))} className="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-slate-300 pointer-events-auto">All</button>
+                      <button onClick={() => setSelectedToParse(new Set())} className="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-slate-300 pointer-events-auto">None</button>
+                      <button onClick={() => { setUploadState(prev => ({ ...prev, queuedFiles: [] })); setSelectedToParse(new Set()); }} className="px-2 py-1 bg-rose-900/50 hover:bg-rose-800/50 rounded text-rose-300 pointer-events-auto">Clear</button>
+                    </div>
+                  </h3>
+                  <div className="flex-1 overflow-y-auto max-h-64 space-y-1 bg-slate-950/50 rounded border border-slate-800 p-2 mb-4">
+                    {uploadState.queuedFiles.length === 0 ? (
+                      <div className="text-slate-500 text-sm text-center py-4">No files staged.</div>
+                    ) : (
+                      uploadState.queuedFiles.map((f, i) => (
+                        <div key={`${f.name}-${i}`} className="flex items-center gap-2 text-sm text-slate-300">
+                          <input type="checkbox" checked={selectedToParse.has(f.name)} onChange={(e) => {
+                            const next = new Set(selectedToParse);
+                            if (e.target.checked) next.add(f.name);
+                            else next.delete(f.name);
+                            setSelectedToParse(next);
+                          }} className="rounded bg-slate-800 border-slate-600 text-emerald-500 focus:ring-emerald-500 pointer-events-auto" />
+                          <span className="truncate flex-1">{f.name}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <button disabled={uploadState.queuedFiles.length === 0 || isUploading} onClick={handleParseSelected} className="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-white px-6 py-2 rounded-lg text-sm transition-colors w-full pointer-events-auto">
+                    {isUploading ? 'Parsing...' : 'Parse Selected'}
+                  </button>
+                </div>
+
+                {/* Pending List (Parsed chunks to Embed) */}
+                <div className="bg-slate-900/50 border border-slate-700 rounded-lg p-4 flex flex-col">
+                  <h3 className="text-md font-semibold text-white mb-2 flex justify-between items-center">
+                    <span>Parsed Files ({uploadState.pendingTasks.length} chunks)</span>
+                    <div className="flex gap-2 text-xs">
+                      <button onClick={() => setSelectedToEmbed(new Set(uploadState.pendingTasks.map(t => t.sourceName)))} className="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-slate-300 pointer-events-auto">All</button>
+                      <button onClick={() => setSelectedToEmbed(new Set())} className="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-slate-300 pointer-events-auto">None</button>
+                      <button onClick={() => { setUploadState(prev => ({ ...prev, pendingTasks: [] })); setSelectedToEmbed(new Set()); }} className="px-2 py-1 bg-rose-900/50 hover:bg-rose-800/50 rounded text-rose-300 pointer-events-auto">Clear</button>
+                    </div>
+                  </h3>
+                  <div className="flex-1 overflow-y-auto max-h-64 space-y-1 bg-slate-950/50 rounded border border-slate-800 p-2 mb-4">
+                    {uploadState.pendingTasks.length === 0 ? (
+                      <div className="text-slate-500 text-sm text-center py-4">No parsed chunks.</div>
+                    ) : (
+                      Object.entries(
+                        uploadState.pendingTasks.reduce((acc, task) => {
+                          acc[task.sourceName] = (acc[task.sourceName] || 0) + 1;
+                          return acc;
+                        }, {} as Record<string, number>)
+                      ).map(([source, count], i) => (
+                        <div key={`${source}-${i}`} className="flex items-center gap-2 text-sm text-slate-300">
+                          <input type="checkbox" checked={selectedToEmbed.has(source)} onChange={(e) => {
+                            const next = new Set(selectedToEmbed);
+                            if (e.target.checked) next.add(source);
+                            else next.delete(source);
+                            setSelectedToEmbed(next);
+                          }} className="rounded bg-slate-800 border-slate-600 text-emerald-500 focus:ring-emerald-500 pointer-events-auto" />
+                          <span className="truncate flex-1" title={source}>{source}</span>
+                          <span className="text-xs bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded whitespace-nowrap">{count} chunks</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  
+                  <div className="flex gap-2">
+                    <button disabled={uploadState.pendingTasks.filter(t => selectedToEmbed.has(t.sourceName)).length === 0 || isEmbedding} onClick={handleEmbedSelected} className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm transition-colors pointer-events-auto">
+                      {isEmbedding && !isPaused ? 'Embedding...' : 'Embed Selected'}
+                    </button>
+                    {isEmbedding && !isPaused && (
+                      <button onClick={pauseEmbedding} className="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-lg text-sm transition-colors pointer-events-auto">Pause</button>
+                    )}
+                    {isPaused && (
+                      <button onClick={handleEmbedSelected} className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-sm transition-colors pointer-events-auto">Resume</button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-4 mt-4">
+                <div className="flex-1 h-px bg-slate-700"></div>
+                <span className="text-xs text-slate-500 uppercase font-semibold">OR</span>
+                <div className="flex-1 h-px bg-slate-700"></div>
+              </div>
+
+              <div className="flex gap-2 mt-4">
+                <input 
+                  type="text" 
+                  placeholder="Paste OneDrive or SharePoint sharing link..." 
+                  className="flex-1 bg-slate-900/50 border border-slate-600 rounded-lg px-4 py-2 text-sm text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                  onKeyDown={async (e) => {
+                    if (e.key === 'Enter') {
+                      const url = e.currentTarget.value;
+                      if (!url) return;
+                      updateGlobalUploadState({
+                        isUploading: true,
+                        cancelUpload: false,
+                        uploadStatus: 'Downloading file from cloud...'
+                      });
+                      try {
+                        const res = await fetch('/api/ingest/url', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ url })
+                        });
+                        const data = await res.json();
+                        if (data.status === 'SUCCESS') {
+                          const chunks = data.chunks || [];
+                          const newTasks = [];
+                          for (const chunkObj of chunks) {
+                            if (globalUploadState.cancelUpload) break;
+                            newTasks.push({ chunkObj, sourceName: 'Cloud URL', sourceType: 'DOCUMENT' });
+                          }
+                          if (globalUploadState.cancelUpload) {
+                            updateGlobalUploadState({ uploadStatus: 'Upload cancelled by user.', isUploading: false });
+                          } else {
+                            updateGlobalUploadState({ 
+                              uploadStatus: `Parsed ${newTasks.length} chunks from cloud. Ready to embed.`,
+                              pendingTasks: [...globalUploadState.pendingTasks, ...newTasks],
+                              isUploading: false
+                            });
+                            e.currentTarget.value = '';
+                          }
+                        } else {
+                          updateGlobalUploadState({ uploadStatus: `Error: ${data.error}` });
+                        }
+                      } catch (err: any) {
+                        updateGlobalUploadState({ uploadStatus: `Error: ${err.message}` });
+                      }
+                      updateGlobalUploadState({ isUploading: false });
+                    }
+                  }}
+                />
+              </div>
+              
+              {uploadStatus && (
+                <div className="mt-4 space-y-3">
+                  <div className={`p-3 border rounded-lg text-sm flex items-center justify-between ${failedFiles.length > 0 ? 'bg-amber-400/10 border-amber-400/20 text-amber-400' : 'bg-emerald-400/10 border-emerald-400/20 text-emerald-400'}`}>
+                    <div className="flex items-center gap-2">
+                      {isUploading ? <RefreshCw size={16} className="animate-spin" /> : (failedFiles.length > 0 ? <ShieldAlert size={16} /> : <CheckCircle size={16} />)}
+                      {uploadStatus}
+                    </div>
+                    {!isUploading && (
+                      <button 
+                        onClick={() => { updateGlobalUploadState({ uploadStatus: null, failedFiles: [] }); }}
+                        className="text-xs hover:underline opacity-70"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  {failedFiles.length > 0 && (
+                    <div className="bg-slate-900/80 border border-slate-700 rounded-lg overflow-hidden">
+                      <div className="px-3 py-2 bg-slate-800 border-b border-slate-700 text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                        Failed Items ({failedFiles.length})
+                      </div>
+                      <div className="max-h-48 overflow-y-auto">
+                        {failedFiles.map((f, idx) => (
+                          <div key={idx} className="px-3 py-2 border-b border-slate-800 last:border-0 flex flex-col">
+                            <span className="text-sm text-slate-200 font-medium">{f.name}</span>
+                            <span className="text-xs text-rose-400/80">{f.error}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'stack' && (
+            <div className="space-y-6 animate-in fade-in">
+              <div>
+                <h2 className="text-lg font-semibold text-white flex items-center gap-2 mb-2">
+                  <MessageSquare className="text-indigo-400" /> Stack Exchange Evidence
+                </h2>
+                <p className="text-sm text-slate-400">
+                  Ingest your complete interactions (questions, answers, comments, and public responses) across 21 sites. After the initial full ingest, the system will periodically check for new additions.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center bg-slate-900/50 p-4 rounded-lg border border-slate-700">
+                {!accessToken ? (
+                  <button onClick={handleStackLogin} className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2">
+                    <LogIn size={16} /> Connect Account
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2 text-emerald-400 text-sm font-medium bg-emerald-400/10 px-3 py-1.5 rounded-md border border-emerald-400/20">
+                    <CheckCircle size={16} /> Authenticated
+                  </div>
+                )}
+                
+                <div className="flex-1 flex gap-2 w-full">
+                  <input 
+                    type="text" 
+                    placeholder="User ID (e.g., 123456)" 
+                    value={userId}
+                    onChange={e => setUserId(e.target.value)}
+                    className="flex-1 bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                  <button 
+                    onClick={handleStackIngest}
+                    disabled={isIngesting || !userId}
+                    className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white px-6 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 whitespace-nowrap"
+                  >
+                    {isIngesting ? <RefreshCw size={16} className="animate-spin" /> : <Database size={16} />}
+                    Full Ingest
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input 
+                  type="checkbox" 
+                  id="auto-sync"
+                  checked={autoSync}
+                  onChange={e => setAutoSync(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-indigo-600 focus:ring-indigo-500"
+                />
+                <label htmlFor="auto-sync" className="text-sm text-slate-300 select-none">
+                  Periodically check for new additions automatically
+                </label>
+              </div>
+
+              {ingestStatus && (
+                <div className="text-sm text-slate-300 bg-slate-900 p-3 rounded-lg border border-slate-700">
+                  {ingestStatus}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'vso' && (
+            <div className="space-y-6 animate-in fade-in">
+              <div>
+                <h2 className="text-lg font-semibold text-white flex items-center gap-2 mb-2">
+                  <Code className="text-blue-400" /> Visual Studio Online (Azure DevOps)
+                </h2>
+                <p className="text-sm text-slate-400">
+                  Ingest your development history from Azure DevOps. This acts as the core record of your foundational projects, bridging your local experiments and OneNote documentation.
+                </p>
+              </div>
+
+              <div className="bg-slate-900/50 p-5 rounded-lg border border-slate-700 space-y-4">
+                <div className="flex items-center gap-3 p-3 bg-emerald-900/20 border border-emerald-500/30 rounded-lg text-emerald-400 text-sm">
+                  <ShieldAlert size={20} />
+                  <div>
+                    <span className="font-bold">Securely Configured</span>
+                    <p className="text-slate-300 text-xs mt-1">Using <code className="bg-slate-800 px-1 rounded">VSO_KEY</code> from environment variables. Organization: <code className="bg-slate-800 px-1 rounded">grldsndrs</code>.</p>
+                  </div>
+                </div>
+
+                <div className="pt-2 flex gap-3">
+                  <button 
+                    onClick={handleVsoIngest}
+                    disabled={isVsoIngesting}
+                    className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-6 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
+                  >
+                    {isVsoIngesting ? <RefreshCw size={16} className="animate-spin" /> : <Database size={16} />}
+                    Connect & Ingest
+                  </button>
+                  {isVsoIngesting && (
+                    <button 
+                      onClick={() => {
+                        // We can't easily abort the backend fetch without AbortController plumbing,
+                        // but we can at least stop the frontend polling and reset state.
+                        setIsVsoIngesting(false);
+                        setVsoStatus('Ingestion cancelled by user.');
+                        addLog('VSO Ingestion cancelled by user.', 'warning');
+                      }}
+                      className="bg-slate-700 hover:bg-slate-600 text-white px-6 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {vsoStatus && (
+                <div className="text-sm text-slate-300 bg-slate-900 p-3 rounded-lg border border-slate-700 flex items-start gap-2">
+                  {isVsoIngesting ? <RefreshCw size={16} className="animate-spin text-blue-400 mt-0.5" /> : <CheckCircle size={16} className="text-emerald-400 mt-0.5" />}
+                  <span className="flex-1">{vsoStatus}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'kaggle' && (
+            <div className="space-y-4 animate-in fade-in">
+              <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+                <BrainCircuit className="text-cyan-400" /> Kaggle
+              </h2>
+              <p className="text-sm text-slate-400">
+                [Placeholder] Connect to Kaggle to ingest notebook code, competition results, and forum discussions as evidence of data science and machine learning competencies.
+              </p>
+              <button className="bg-slate-700 text-slate-400 px-4 py-2 rounded-lg text-sm cursor-not-allowed">
+                Integration Coming Soon
+              </button>
+            </div>
+          )}
+
+          {activeTab === 'database' && (
+            <div className="space-y-4 animate-in fade-in">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+                  <Database className="text-purple-400" /> Vector Database
+                </h2>
+                <button 
+                  onClick={fetchDatabase}
+                  disabled={isFetchingDb}
+                  className="bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded text-sm flex items-center gap-2 transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw size={14} className={isFetchingDb ? "animate-spin" : ""} />
+                  Refresh
+                </button>
+              </div>
+              <p className="text-sm text-slate-400">
+                Visualize the atomic skills, experiences, and summaries currently stored in your local vector database.
+              </p>
+
+              {dbError && (
+                <div className="bg-rose-500/10 border border-rose-500/50 text-rose-400 p-3 rounded text-sm">
+                  {dbError}
+                </div>
+              )}
+
+              <div className="bg-slate-800 border border-slate-700 rounded-lg overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-700 bg-slate-800/50 flex justify-between items-center">
+                  <span className="text-sm font-medium text-slate-300">Total Vectors: {dbVectors.length}</span>
+                </div>
+                <div className="max-h-[400px] overflow-y-auto p-4 space-y-3">
+                  {isFetchingDb && dbVectors.length === 0 ? (
+                    <div className="text-center py-8 text-slate-500">Loading database...</div>
+                  ) : dbVectors.length === 0 ? (
+                    <div className="text-center py-8 text-slate-500">Database is empty.</div>
+                  ) : (
+                    dbVectors.map((vec, i) => (
+                      <div key={i} className="bg-slate-900 border border-slate-700 rounded p-3 text-sm">
+                        <div className="flex justify-between items-start mb-2">
+                          <span className="font-mono text-xs text-purple-400">{vec.id}</span>
+                          <span className="text-xs text-slate-500">{new Date(vec.created_at).toLocaleString()}</span>
+                        </div>
+                        <div className="text-slate-300 mb-2 whitespace-pre-wrap">{vec.text}</div>
+                        {vec.metadata && (
+                          <div className="bg-slate-950 rounded p-2 text-xs font-mono text-slate-400 overflow-x-auto">
+                            {JSON.stringify(vec.metadata, null, 2)}
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+        </div>
+      </div>
+
+      {/* Discovery Log (Global) */}
+      <div className="mt-6 bg-slate-900 border border-slate-700 rounded-lg overflow-hidden flex flex-col h-64 shrink-0">
+        <div className="bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-700 flex justify-between items-center">
+          <span>Discovery Log</span>
+          <span className="text-emerald-400 flex items-center gap-1"><RefreshCw size={12} className={isUploading || isVsoIngesting || isIngesting ? "animate-spin" : ""} /> Live</span>
+        </div>
+        <div className="flex-1 overflow-y-auto p-4 space-y-2 font-mono text-xs">
+          {discoveryLog.length === 0 ? (
+            <div className="text-slate-500 italic">Awaiting ingestion tasks...</div>
+          ) : (
+            discoveryLog.map((log, i) => (
+              <div key={i} className="flex items-start gap-3">
+                <span className="text-slate-500 shrink-0">[{log.timestamp}]</span>
+                <span className={`
+                  ${log.type === 'info' ? 'text-slate-300' : ''}
+                  ${log.type === 'success' ? 'text-emerald-400' : ''}
+                  ${log.type === 'warning' ? 'text-amber-400' : ''}
+                  ${log.type === 'error' ? 'text-rose-400' : ''}
+                `}>
+                  {log.message}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

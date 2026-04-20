@@ -1,0 +1,12 @@
+[
+  {
+    "type": "INGEST",
+    "msg": "Assimilated email: \"Market Research Report\"",
+    "time": "2026-03-21T05:32:06.014Z"
+  },
+  {
+    "type": "SYNC",
+    "msg": "ADO Sync complete: [Analyst] Market Research Report",
+    "time": "2026-03-21T05:32:06.014Z"
+  }
+]

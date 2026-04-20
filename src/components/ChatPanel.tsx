@@ -1,0 +1,507 @@
+
+import React, { useState, useEffect, useRef } from 'react';
+import { Send, Bot, User, Trash2, RefreshCw, Zap, Brain, Database, Mail, Siren } from 'lucide-react';
+import { RoutingService } from '../services/RoutingService';
+import Distributor from '../services/Distributor';
+import { TestResult, ReconciliationEntry } from '../engine/types';
+import { MarkdownRenderer } from './MarkdownRenderer';
+import { AGENT_ALIASES_CONFIG } from '../engine/constants';
+
+interface ChatPanelProps {
+    results: TestResult[];
+    refineryContext: string | null;
+    simulationLogs: ReconciliationEntry[];
+    activeView: string;
+    sdkKnowledge: any;
+    storageKey?: string;
+}
+
+interface Message {
+    role: 'user' | 'model';
+    text: string;
+    timestamp: number;
+    modelUsed?: string;
+}
+
+const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulationLogs, activeView, sdkKnowledge, storageKey = 'default_chat_history' }) => {
+    const [messages, setMessages] = useState<Message[]>(() => {
+        try {
+            const saved = localStorage.getItem(storageKey);
+            if (saved) {
+                return JSON.parse(saved);
+            }
+        } catch (e) {
+            console.error("Failed to load chat history", e);
+        }
+        return [];
+    });
+
+    useEffect(() => {
+        try {
+            localStorage.setItem(storageKey, JSON.stringify(messages));
+        } catch (e) {
+            console.error("Failed to save chat history", e);
+        }
+    }, [messages, storageKey]);
+
+    const [input, setInput] = useState('');
+    const [isProcessing, setIsProcessing] = useState(false);
+    const [usePro, setUsePro] = useState(false); // Default to Flash (Cost effective)
+    const [isCritical, setIsCritical] = useState(false); // User bypass switch
+    const messagesEndRef = useRef<HTMLDivElement>(null);
+    const [systemPrompt, setSystemPrompt] = useState('');
+    const [activeContext, setActiveContext] = useState<any>(null);
+
+    // Fetch active context from backend
+    useEffect(() => {
+        const fetchContext = async () => {
+            try {
+                const res = await fetch('/api/context/current');
+                if (res.ok) {
+                    const data = await res.json();
+                    if (data.context && data.context.itemId) {
+                        setActiveContext(data.context);
+                    }
+                }
+            } catch (e) {
+                console.error("Failed to fetch context in ChatPanel", e);
+            }
+        };
+        
+        fetchContext();
+        const interval = setInterval(fetchContext, 5000);
+        return () => clearInterval(interval);
+    }, []);
+
+    // Local context state (synced from localStorage)
+    const [jobDescription, setJobDescription] = useState<string | null>(localStorage.getItem('msa_job_desc'));
+    const [productionResult, setProductionResult] = useState<any | null>(() => {
+        const stored = localStorage.getItem('msa_production_result');
+        try {
+            return stored ? JSON.parse(stored) : null;
+        } catch {
+            return null;
+        }
+    });
+
+    // Sync state across tabs/components
+    useEffect(() => {
+        const handleStorageChange = (e: StorageEvent) => {
+            try {
+                if (e.key === 'msa_job_desc') setJobDescription(e.newValue || '');
+                if (e.key === 'msa_production_result') setProductionResult(e.newValue ? JSON.parse(e.newValue) : null);
+            } catch (err) {
+                console.error("Storage sync failed in ChatPanel", err);
+            }
+        };
+        window.addEventListener('storage', handleStorageChange);
+        return () => window.removeEventListener('storage', handleStorageChange);
+    }, []);
+
+    // Scroll to bottom
+    useEffect(() => {
+        if (messagesEndRef.current) {
+            const container = messagesEndRef.current.parentElement;
+            if (container) {
+                container.scrollTop = container.scrollHeight;
+            }
+        }
+    }, [messages, isProcessing]);
+
+    // Construct System Instruction dynamically based on app state
+    useEffect(() => {
+        const buildPrompt = async () => {
+            // FETCH IMMUTABLE INSTRUCTIONS (Target: GEMINI)
+            const systemDirectives = await RoutingService.getSystemInstructions('GEMINI');
+            
+            const safeResults = results || [];
+            const safeSimulationLogs = simulationLogs || [];
+
+            const failures = safeResults.filter(r => r.status === 'FAIL');
+            const simErrors = safeSimulationLogs.filter(l => l.status === 'FAILURE').length;
+            const latestSimAction = safeSimulationLogs.length > 0 ? safeSimulationLogs[0].action : 'None';
+            
+            const sdkContextPrompt = sdkKnowledge.snippet 
+                ? `SDK KNOWLEDGE (LAST UPDATED ${sdkKnowledge.lastUpdated}):\n${sdkKnowledge.snippet}` 
+                : "SDK KNOWLEDGE: Not loaded.";
+
+            const contextSyncPrompt = activeContext 
+                ? `ACTIVE OUTLOOK CONTEXT:\n- Item ID: ${activeContext.itemId}\n- Subject: ${activeContext.subject}\n- Sender: ${activeContext.sender}\n`
+                : "ACTIVE OUTLOOK CONTEXT: None synced.";
+
+            const surveyContextPrompt = (activeView === 'survey-workspace' && refineryContext)
+                ? `\n--- ACTIVE SURVEY PAGE ANALYSIS ---\n${refineryContext}\n`
+                : "";
+
+            const instruction = `You are the Nexus Orchestrator (Control Agent).
+            Your goal is to manage the flow of data between the user, the Outlook Calendar, and the Specialized Agent Personas.
+            
+            CURRENT VIEW: ${activeView.toUpperCase()}
+            ${contextSyncPrompt}
+            ${surveyContextPrompt}
+            
+            [AGENT ROSTER]:
+            1. THE STRATEGIST (Gemini Pro): ${AGENT_ALIASES_CONFIG.STRATEGIST}
+            2. THE ANALYST (Gemini Flash): ${AGENT_ALIASES_CONFIG.ANALYST}
+            3. THE ARCHITECT (Copilot): ${AGENT_ALIASES_CONFIG.ARCHITECT}
+            4. THE CLERK (Local): ${AGENT_ALIASES_CONFIG.CLERK}
+            
+            [PROTOCOL: OUTLOOK COPILOT HANDOFF & TASK DELEGATION]:
+            If the user asks you to forward a task list or delegate to a persona (like the Clerk, Analyst, Architect, or Strategist), you CAN create a task document directly in their respective Nexus folder.
+            
+            To delegate a task, output a JSON block formatted exactly like this:
+            \`\`\`json
+            {
+              "action": "DELEGATE_TASK",
+              "persona": "Clerk",
+              "subject": "Task Delegation",
+              "body": "Your task details here (can use HTML)..."
+            }
+            \`\`\`
+            The system will intercept this JSON block and automatically create a Living Document in the Nexus/[Persona] folder.
+            
+            [PRIME DIRECTIVES]:
+            ${systemDirectives || "No User Overrides Active."}
+
+            [ARCHITECTURAL AWARENESS & CAPABILITIES]:
+            Be aware of your environment: You operate on a platform equipped with a local vector database and automated Retrieval-Augmented Generation (RAG). 
+            When interacting with the user, understand that semantic searches over project files, resumes, source code, and historical logs are performed continuously and implicitly in the background. If relevant matches are found, the system injects them directly into your context window. 
+            You do not need to call explicit API tools or manually trigger searches. 
+            If asked about your memory, recall abilities, or access to databases, acknowledge that you operate in a system augmented with vector-backed semantic search and can see whatever knowledge it elects to inject.
+            
+            FORMATTING RULES:
+            - Use standard Markdown only.
+            - Keep responses concise and readable.
+
+            CONTEXT DATA:
+            - Test Failures: ${failures.length}
+            - Refinery Report: ${refineryContext ? 'Loaded' : 'None'}
+            - Simulation Status: ${safeSimulationLogs.length} logs. Last: ${latestSimAction}.
+            
+            ${refineryContext ? `--- REFINERY ANALYSIS ---\n${refineryContext}\n` : ''}
+            
+            ${sdkContextPrompt}
+            `;
+            
+            setSystemPrompt(instruction);
+        };
+        buildPrompt();
+    }, [results, refineryContext, simulationLogs, activeView, sdkKnowledge]);
+
+    const handleSend = async () => {
+        if (!input.trim() || isProcessing) return;
+
+        const userMsg: Message = { role: 'user', text: input, timestamp: Date.now() };
+        setMessages(prev => [...prev, userMsg]);
+        setInput('');
+        setIsProcessing(true);
+
+        try {
+            // Format history for the API
+            const history = messages.map(m => ({
+                role: m.role,
+                parts: [{ text: m.text }]
+            }));
+
+            // DYNAMIC MODEL SELECTION
+            const modelType = usePro ? 'DEEP_REASONING' : 'CHAT';
+            
+            // Fetch dynamic RAG context based on user query
+            const dynamicRagContext = await RoutingService.getRagContext(input, isCritical);
+            
+            // ON-DEMAND CONTEXT INJECTION
+            const lowerInput = input.toLowerCase();
+            const needsEmail = lowerInput.includes('email') || lowerInput.includes('jd') || lowerInput.includes('job description') || lowerInput.includes('content');
+            const needsAnalysis = lowerInput.includes('analysis') || lowerInput.includes('market') || lowerInput.includes('forensics');
+            const needsStrategy = lowerInput.includes('strategy') || lowerInput.includes('spin') || lowerInput.includes('doctor');
+
+            let onDemandContext = "";
+            if (needsEmail && jobDescription) {
+                onDemandContext += `\n[ACTIVE EMAIL CONTENT]:\n${jobDescription}\n`;
+            }
+            if ((needsAnalysis || needsStrategy) && productionResult) {
+                onDemandContext += `\n[SPIN STRATEGY]:\n${JSON.stringify(productionResult, null, 2)}\n`;
+            }
+
+            const finalSystemInstruction = `${systemPrompt}${onDemandContext}`;
+
+            const envelope = {
+                id: `chat_${Date.now()}`,
+                type: modelType,
+                payload: {
+                    highFidelity: userMsg.text,
+                    ragContext: dynamicRagContext,
+                    contents: [
+                        ...history,
+                        { role: 'user', parts: [{ text: userMsg.text }] }
+                    ]
+                },
+                config: {
+                    systemInstruction: finalSystemInstruction,
+                    ...(usePro ? { thinkingConfig: { includeThinkingProcess: true } } : {})
+                }
+            };
+
+            // ITEM 6 COMPLIANCE: Route through Distributor for Centralized Inbox & Quota Management
+            const decision = await Distributor.getInstance().dispatch(
+                modelType,
+                envelope.payload,
+                envelope.config,
+                isCritical ? 'CRITICAL' : 'NORMAL'
+            );
+
+            let responseText = '';
+            
+            // Handle valid EXHAUSTED_DELEGATE routing from Distributor edge-case (though Distributor natively raises CustomEvent)
+            if (decision.status === 'EXHAUSTED_DELEGATE' || (decision.result && decision.result.instruction === 'DELEGATE_TO_CLIENT')) {
+                const fallbackPrompt = `SYSTEM INSTRUCTIONS & CONTEXT:\n${finalSystemInstruction}\n\nUSER QUERY:\n${decision.result?.prompt || userMsg.text}`;
+                responseText = `### ⚠️ Neural Link Congestion
+The AI model is currently experiencing high demand (503/429) and all automated fallback routes are exhausted. 
+
+**Manual Action Required**:
+Please click the Quota Exhausted pop-up on the right to manually answer this request, or copy the prompt below and run it in an external AI tool (ChatGPT, Gemini, etc.), then paste the response via the pop-up panel.
+
+\`\`\`text
+${fallbackPrompt}
+\`\`\`
+`;
+            } else if (decision.status && decision.status !== 'SUCCESS') {
+                throw new Error(decision.reason || "AI Execution Failed");
+            } else {
+                responseText = decision.text || decision.result?.text || '';
+                
+                // Intercept DELEGATE_TASK action by globally finding JSON blocks
+                const delegateRegex = /```json\s*(\{[\s\S]*?"action":\s*"DELEGATE_TASK"[\s\S]*?\})\s*```/g;
+                const matches = Array.from(responseText.matchAll(delegateRegex));
+                
+                if (matches.length > 0) {
+                    // Extract the text without the ugly raw JSON block for public viewing
+                    responseText = responseText.replace(delegateRegex, '').trim();
+
+                    const token = localStorage.getItem('msa_microsoft_token');
+                    if (token && token !== 'MOCK_TOKEN_DEV_ONLY') {
+                        matches.forEach(match => {
+                            try {
+                                const delegateData = JSON.parse(match[1]);
+                                fetch('/api/tasks/delegate', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({
+                                        accessToken: token,
+                                        persona: delegateData.persona,
+                                        subject: delegateData.subject,
+                                        body: delegateData.body
+                                    })
+                                }).then(res => res.json()).then(data => {
+                                    if (data.success) {
+                                        console.log(`[ChatPanel] Task delegated successfully to ${delegateData.persona}`);
+                                    } else {
+                                        console.error(`[ChatPanel] Failed to delegate task:`, data.error);
+                                    }
+                                }).catch(err => console.error(`[ChatPanel] Error delegating task:`, err));
+                                
+                                responseText += `\n\n*✓ Action Executed: Delegated Task to ${delegateData.persona}*`;
+                            } catch (err) {
+                                console.error("Failed to parse delegate action", err);
+                                responseText += `\n\n*Action Failed: Could not parse delegation JSON block.*`;
+                            }
+                        });
+                    } else {
+                        // Suppress repetitive errors and just give a clean warning once if needed
+                        responseText += `\n\n*(Task delegation skipped: Microsoft authentication token not found. Please authenticate first via Settings.)*`;
+                    }
+                }
+            }
+
+            const modelMsg: Message = { 
+                role: 'model', 
+                text: responseText, 
+                timestamp: Date.now(),
+                modelUsed: usePro ? 'Pro 3' : 'Flash 3'
+            };
+            setMessages(prev => [...prev, modelMsg]);
+
+        } catch (e: any) {
+            console.error("Chat Error:", e);
+            const errorMsg: Message = { role: 'model', text: `**System Error**: ${e.message || "Failed to connect to Neural Link."}`, timestamp: Date.now() };
+            setMessages(prev => [...prev, errorMsg]);
+        } finally {
+            setIsProcessing(false);
+        }
+    };
+
+    const handleClear = () => {
+        setMessages([]);
+    };
+    
+    // Helper: Check if RAG has content
+    const hasContext = !!refineryContext;
+
+    return (
+        <div className="flex flex-col h-full bg-slate-900 border-l border-slate-700 shadow-2xl">
+            {/* Header */}
+            <div className="flex-shrink-0 p-4 border-b border-slate-800 bg-slate-900/95 backdrop-blur flex justify-between items-center">
+                <div className="flex items-center gap-2">
+                    <Bot className={usePro ? "text-indigo-400" : "text-amber-400"} size={20} />
+                    <div>
+                        <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                            Orchestrator
+                            {hasContext && (
+                                <span className="flex h-2 w-2 relative" title="Context Active">
+                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                                </span>
+                            )}
+                        </h3>
+                        <p className="text-[10px] text-slate-500 font-mono">
+                            v13.7.2-{usePro ? 'PRO' : 'FLASH'}
+                        </p>
+                    </div>
+                </div>
+                <div className="flex items-center gap-2">
+                    {/* PRIORITY TOGGLE */}
+                    <button 
+                        onClick={() => setIsCritical(!isCritical)}
+                        className={`flex items-center gap-1.5 px-2 py-1 rounded-md border transition-all text-[10px] font-bold uppercase ${
+                            isCritical 
+                            ? 'bg-red-900/40 border-red-500 text-red-300 shadow-[0_0_8px_rgba(239,68,68,0.5)]' 
+                            : 'bg-slate-800/50 border-slate-700 text-slate-400'
+                        }`}
+                        title={isCritical ? "Disable Critical Priority" : "Push to front of Distributor queue (Critical Priority)"}
+                    >
+                        <Siren size={12} className={isCritical ? 'animate-pulse' : ''} />
+                        {isCritical ? "Critical" : "Standard"}
+                    </button>
+                    {/* MODEL TOGGLE */}
+                    <button 
+                        onClick={() => setUsePro(!usePro)}
+                        className={`flex items-center gap-1.5 px-2 py-1 rounded-md border transition-all text-[10px] font-bold uppercase ${
+                            usePro 
+                            ? 'bg-indigo-900/40 border-indigo-500 text-indigo-300' 
+                            : 'bg-amber-900/20 border-amber-500/50 text-amber-500'
+                        }`}
+                        title={usePro ? "Switch to Flash (Faster)" : "Switch to Pro (Smarter)"}
+                    >
+                        {usePro ? <Brain size={12} /> : <Zap size={12} />}
+                        {usePro ? "Pro" : "Flash"}
+                    </button>
+                    <div className="h-4 w-px bg-slate-700"></div>
+                    <button 
+                        onClick={handleClear}
+                        className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-slate-800 rounded transition-colors"
+                        title="Clear Memory"
+                    >
+                        <Trash2 size={16} />
+                    </button>
+                </div>
+            </div>
+
+            {/* Messages */}
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 custom-scrollbar bg-slate-950/50">
+                {(!messages || messages.length === 0) && (
+                    <div className="flex flex-col items-center justify-center h-full text-slate-600 opacity-50">
+                        <Mail size={48} className="mb-2" />
+                        <p className="text-xs font-bold uppercase">Orchestrator Ready</p>
+                        <p className="text-[10px] mt-1 text-center max-w-[200px]">I manage the queue. Use Outlook Copilot for content generation.</p>
+                        {hasContext && (
+                             <div className="mt-4 px-4 py-2 bg-slate-900/80 border border-emerald-500/30 rounded-lg flex items-center gap-2 text-[10px] text-emerald-400">
+                                <Database size={12} />
+                                <span>Refinery Context Loaded</span>
+                             </div>
+                        )}
+                        {activeContext?.surveyAssistantPrompt && (
+                            <div className="mt-4 px-4 py-3 bg-amber-900/20 border border-amber-500/30 rounded-lg flex flex-col gap-2 max-w-[240px]">
+                                <div className="flex items-center gap-2 text-[10px] text-amber-400 font-bold uppercase">
+                                    <Bot size={12} />
+                                    <span>Survey Assistant Ready</span>
+                                </div>
+                                <p className="text-[9px] text-slate-400 leading-tight">
+                                    A survey link was detected in the active email. Use this assistant to help fill it out.
+                                </p>
+                                <button 
+                                    onClick={() => setInput(activeContext.surveyAssistantPrompt)}
+                                    className="text-[10px] bg-amber-600 hover:bg-amber-500 text-white px-3 py-1.5 rounded font-bold transition-all flex items-center justify-center gap-1"
+                                >
+                                    <Zap size={12} />
+                                    Load Survey Prompt
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                )}
+                
+                {messages.map((msg, i) => (
+                    <div key={i} className={`flex gap-3 ${msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'}`}>
+                        <div className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${msg.role === 'user' ? 'bg-slate-700 text-slate-300' : (msg.modelUsed === 'Pro 3' ? 'bg-indigo-600 text-white' : 'bg-amber-600 text-white')}`}>
+                            {msg.role === 'user' ? <User size={14} /> : <Bot size={14} />}
+                        </div>
+                        <div className={`max-w-[85%] rounded-2xl p-3 text-sm shadow-md relative group ${
+                            msg.role === 'user' 
+                            ? 'bg-slate-800 text-slate-200 rounded-tr-none' 
+                            : 'bg-slate-900 border border-slate-800 text-slate-300 rounded-tl-none'
+                        }`}>
+                            <MarkdownRenderer content={msg.text} />
+                            {msg.modelUsed && (
+                                <div className={`absolute -bottom-4 ${msg.role === 'user' ? 'right-0' : 'left-0'} text-[9px] font-mono font-bold uppercase opacity-0 group-hover:opacity-100 transition-opacity ${msg.modelUsed === 'Pro 3' ? 'text-indigo-400' : 'text-amber-500'}`}>
+                                    {msg.modelUsed}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                ))}
+                
+                {isProcessing && (
+                    <div className="flex gap-3">
+                        <div className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${usePro ? 'bg-indigo-600' : 'bg-amber-600'} text-white`}>
+                            <Bot size={14} />
+                        </div>
+                        <div className="bg-slate-900 border border-slate-800 rounded-2xl rounded-tl-none p-3 flex items-center gap-2">
+                            <RefreshCw className={`animate-spin ${usePro ? 'text-indigo-400' : 'text-amber-400'}`} size={14} />
+                            <span className="text-xs text-slate-500 font-mono">Thinking ({usePro ? 'Pro' : 'Flash'})...</span>
+                        </div>
+                    </div>
+                )}
+                <div ref={messagesEndRef} />
+            </div>
+
+            {/* Input */}
+            <div className="flex-shrink-0 p-4 bg-slate-900 border-t border-slate-800">
+                <div className="relative flex items-center">
+                    <textarea
+                        value={input}
+                        onChange={(e) => {
+                            setInput(e.target.value);
+                            e.target.style.height = 'auto';
+                            e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
+                        }}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                handleSend();
+                                e.currentTarget.style.height = 'auto';
+                            }
+                        }}
+                        placeholder={usePro ? "Ask about queue or status..." : "Ask quick status check..."}
+                        disabled={isProcessing}
+                        rows={1}
+                        className={`w-full bg-slate-950 border text-white text-sm rounded-xl py-3 pl-4 pr-12 focus:outline-none transition-colors disabled:opacity-50 resize-none overflow-y-auto custom-scrollbar ${usePro ? 'border-indigo-900 focus:border-indigo-500' : 'border-slate-700 focus:border-amber-500'}`}
+                        style={{ minHeight: '46px', maxHeight: '200px' }}
+                    />
+                    <button 
+                        onClick={handleSend}
+                        disabled={!input.trim() || isProcessing}
+                        className={`absolute right-2 p-1.5 rounded-lg disabled:opacity-50 disabled:bg-slate-700 transition-all text-white ${usePro ? 'bg-indigo-600 hover:bg-indigo-500' : 'bg-amber-600 hover:bg-amber-500'}`}
+                    >
+                        <Send size={16} />
+                    </button>
+                </div>
+                <div className="mt-2 flex justify-between text-[10px] text-slate-500 font-mono">
+                    <span>Context: {activeView.toUpperCase()}</span>
+                    <span>{usePro ? 'Gemini 3 Pro (Reasoning)' : 'Gemini 3 Flash (Fast)'}</span>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+export default ChatPanel;
