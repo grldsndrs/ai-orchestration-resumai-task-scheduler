@@ -517,19 +517,22 @@ export default class Distributor {
             }
         } else if (postProcess.action === 'UPSERT_VECTOR') {
             if (buffer) {
-                buffer.expertiseNodes.push(postProcess.enrichedNode);
+                if (postProcess.enrichedNode) {
+                    buffer.expertiseNodes.push(postProcess.enrichedNode);
+                }
                 buffer.vectorItems.push({
                     ...postProcess.vectorData,
                     embedding: result
                 });
             } else {
                 // Fallback for non-buffered calls
-                // 1. Append to Git
-                await fetch('/api/expertise/append', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(postProcess.enrichedNode)
-                });
+                if (postProcess.enrichedNode) {
+                    await fetch('/api/expertise/append', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(postProcess.enrichedNode)
+                    });
+                }
 
                 // 2. Upsert to Vector DB
                 await fetch('/api/vector/upsert', {

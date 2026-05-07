@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Database, FolderSync, Cloud, Code, BrainCircuit, RefreshCw, CheckCircle, LogIn, HardDrive, MessageSquare, ShieldAlert } from 'lucide-react';
+import { Database, FolderSync, Cloud, Code, BrainCircuit, RefreshCw, CheckCircle, LogIn, HardDrive, MessageSquare, ShieldAlert, Link, Github } from 'lucide-react';
 import Distributor from '../services/Distributor';
 
 type LogEntry = {timestamp: string, message: string, type: 'info' | 'success' | 'warning' | 'error'};
@@ -36,8 +36,14 @@ const updateGlobalUploadState = (updates: Partial<typeof globalUploadState>) => 
 };
 
 export default function KnowledgeIngestion() {
-  const [activeTab, setActiveTab] = useState<'resume' | 'stack' | 'vso' | 'kaggle' | 'database'>('stack');
+  const [activeTab, setActiveTab] = useState<'resume' | 'stack' | 'vso' | 'github' | 'kaggle' | 'database' | 'inspiration'>('stack');
+  const [isGithubIngesting, setIsGithubIngesting] = useState(false);
+  const [githubStatus, setGithubStatus] = useState<string | null>(null);
   
+  // Inspiration State
+  const [inspirationUrl, setInspirationUrl] = useState('');
+  const [inspirationText, setInspirationText] = useState('');
+
   // Stack Exchange State
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [userId, setUserId] = useState<string>('');
@@ -49,6 +55,99 @@ export default function KnowledgeIngestion() {
   const [dbVectors, setDbVectors] = useState<any[]>([]);
   const [isFetchingDb, setIsFetchingDb] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
+  
+  const [isRecovering, setIsRecovering] = useState(false);
+  const [recoveryStatus, setRecoveryStatus] = useState<{ category: string, msg: string } | null>(null);
+
+  const handleRecoverGit = async (category: string) => {
+    if (isRecovering) return;
+    setIsRecovering(true);
+    setRecoveryStatus({ category, msg: `Recovering ${category} chunks...` });
+    
+    let totalRecovered = 0;
+    
+    try {
+      while (true) {
+        const res = await fetch(`/api/ingest/recover-git/${category}?limit=5`);
+        const data = await res.json();
+        
+        if (!res.ok || data.error) throw new Error(data.error || "Recovery failed");
+        
+        const chunks = data.chunks || [];
+        if (chunks.length === 0) {
+          break;
+        }
+        
+        for (const chunk of chunks) {
+           let textToTriage = chunk.text;
+           if (!textToTriage && chunk.metadata && typeof chunk.metadata === 'object' && chunk.metadata.text) {
+               textToTriage = chunk.metadata.text;
+           }
+           if (!textToTriage) continue;
+  
+           let sourceType = 'REPOSITORY';
+           if (category === 'resume_rag') sourceType = 'DOCUMENT';
+           if (category === 'stackexchange') sourceType = 'STACK_EXCHANGE';
+           
+           const metadata = { ...chunk.metadata, sourceType, isRecovery: true };
+  
+           setRecoveryStatus({ category, msg: `Triaging item ${chunk.id} (${totalRecovered + 1})...` });
+           const triageResult = await Distributor.getInstance().dispatch('TRIAGE', textToTriage, metadata, 'NORMAL');
+           
+           let triageData = triageResult;
+           if (triageResult && triageResult.text) { try { triageData = JSON.parse(triageResult.text); } catch(e){} }
+           else if (typeof triageResult === 'string') { try { triageData = JSON.parse(triageResult); } catch(e){} }
+  
+           const nodes = Array.isArray(triageData) ? triageData : (triageData ? [triageData] : []);
+  
+           for (const skillNode of nodes) {
+                if (!skillNode || !skillNode.skillId) continue;
+                const textToEmbed = `Skill: ${skillNode.title || skillNode.skillId}\nContext: ${skillNode.context}\nCode: ${skillNode.codeSnippet}`;
+                const embedResult = await Distributor.getInstance().dispatch('EMBEDDING', textToEmbed, {}, 'NORMAL');
+                
+                const stableId = `${skillNode.skillId}_${chunk.id}`;
+  
+                await fetch('/api/vector/upsert', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id: stableId, text: textToEmbed, metadata: { ...metadata, skillId: skillNode.skillId }, embedding: embedResult })
+                });
+                globalKnowledgeBaseStats.evidenceExtracted++;
+           }
+           
+           // Embed the chunk itself to mark it processed
+           const embedResult2 = await Distributor.getInstance().dispatch('EMBEDDING', textToTriage.substring(0, 1500), {}, 'NORMAL');
+           await fetch('/api/vector/upsert', {
+               method: 'POST',
+               headers: { 'Content-Type': 'application/json' },
+               body: JSON.stringify({ id: chunk.id, text: textToTriage.substring(0, 1500), metadata: metadata, embedding: embedResult2 })
+           });
+           
+           globalKnowledgeBaseStats.componentsIndexed++;
+        }
+        
+        totalRecovered += chunks.length;
+        
+        if (!data.remaining) {
+          break;
+        }
+      }
+      setRecoveryStatus({ category, msg: `Complete! Recovered ${totalRecovered} missing chunks.` });
+      addLog(`Recovered ${totalRecovered} chunks from ${category}.`, 'success');
+      setTimeout(() => setRecoveryStatus(null), 5000);
+      fetchDatabase();
+    } catch (e: any) {
+      setRecoveryStatus({ category, msg: `Failed: ${e.message}` });
+      addLog(`Recovery failed: ${e.message}`, 'error');
+    } finally {
+      setIsRecovering(false);
+    }
+  };
+
+  const addLog = (msg: string, type: 'info'|'warning'|'success'|'error') => {
+      console.log(`[Ingestion Log] [${type}] ${msg}`);
+      setIngestStatus(msg);
+  };
 
   const fetchDatabase = async () => {
     setIsFetchingDb(true);
@@ -131,13 +230,87 @@ export default function KnowledgeIngestion() {
 
   const { isUploading, isEmbedding, isPaused, uploadStatus, failedFiles, pendingTasks } = uploadState;
 
-  const addLog = addGlobalLog;
+  const handleInspirationUrlSubmit = async () => {
+    let urlTarget = inspirationUrl.trim();
+    if (!urlTarget) return;
 
-  const processTriageAndAppend = async (chunkObj: any, sourceName: string, sourceType: 'DOCUMENT' | 'STACK_EXCHANGE' | 'REPOSITORY' = 'DOCUMENT') => {
+    // Handle case where user pasted an iframe embed code
+    const srcMatch = urlTarget.match(/src=["'](.*?)["']/);
+    if (srcMatch) {
+      urlTarget = srcMatch[1];
+    }
+
+    updateGlobalUploadState({
+      isUploading: true,
+      cancelUpload: false,
+      uploadStatus: 'Downloading article/post from cloud...'
+    });
+    try {
+      const res = await fetch('/api/ingest/url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: urlTarget })
+      });
+      const data = await res.json();
+      if (data.status === 'SUCCESS') {
+        const chunks = data.chunks || [];
+        const newTasks = [];
+        for (const chunkObj of chunks) {
+          if (globalUploadState.cancelUpload) break;
+          newTasks.push({ chunkObj, sourceName: urlTarget, sourceType: 'EXTERNAL_INSPIRATION' });
+        }
+        if (globalUploadState.cancelUpload) {
+          updateGlobalUploadState({ uploadStatus: 'Upload cancelled by user.', isUploading: false });
+        } else {
+          updateGlobalUploadState({ 
+            uploadStatus: `Parsed ${newTasks.length} chunks from cloud. Ready to embed.`,
+            pendingTasks: [...globalUploadState.pendingTasks, ...newTasks],
+            isUploading: false
+          });
+          setInspirationUrl('');
+        }
+      } else {
+        updateGlobalUploadState({ uploadStatus: `Error: ${data.error}` });
+      }
+    } catch (err: any) {
+      updateGlobalUploadState({ uploadStatus: `Error: ${err.message}` });
+    }
+    updateGlobalUploadState({ isUploading: false });
+  };
+
+  const handleInspirationTextSubmit = () => {
+    if (!inspirationText.trim()) return;
+    const chunkObj = { text: inspirationText, metadata: { contentHash: Date.now().toString() } };
+    updateGlobalUploadState({
+      pendingTasks: [...globalUploadState.pendingTasks, { chunkObj, sourceName: "Manual Paste", sourceType: 'EXTERNAL_INSPIRATION' }]
+    });
+    setInspirationText('');
+  };
+
+  const processTriageAndAppend = async (chunkObj: any, sourceName: string, sourceType: 'DOCUMENT' | 'STACK_EXCHANGE' | 'REPOSITORY' | 'EXTERNAL_INSPIRATION' = 'DOCUMENT') => {
     try {
       addLog(`Analyzing ${sourceName} for skills...`, 'info');
       
       const metadata = { ...chunkObj.metadata, sourceType };
+
+      // Dispatch Raw Chunk Embedding (in background, handled by Distributor batching)
+      const rawChunkStableId = `raw_${sourceType}_${chunkObj.metadata?.contentHash || Date.now() + Math.random().toString(36).substring(7)}`;
+      Distributor.getInstance().dispatch('EMBEDDING', chunkObj.text, {
+          postProcess: {
+              action: 'UPSERT_VECTOR',
+              vectorData: {
+                  id: rawChunkStableId,
+                  text: chunkObj.text,
+                  metadata: {
+                      ...metadata,
+                      source: sourceType,
+                      type: 'raw_chunk',
+                      sourceFile: sourceName,
+                      rawText: chunkObj.text
+                  }
+              }
+          }
+      }, 'NORMAL').catch(e => console.error("Raw embedding failed:", e));
       
       // We pass postProcess instructions so the Distributor can finish the job even if the UI reloads
       const triageResult = await Distributor.getInstance().dispatch('TRIAGE', chunkObj.text, {
@@ -399,6 +572,62 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
   const [isVsoIngesting, setIsVsoIngesting] = useState(false);
   const [vsoStatus, setVsoStatus] = useState<string | null>(null);
 
+  const handleGithubIngest = async () => {
+    setIsGithubIngesting(true);
+    setGithubStatus("Connecting to GitHub...");
+    let queuedCount = 0;
+    try {
+      const res = await fetch('/api/github/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+
+      if (!res.body) throw new Error("ReadableStream not supported in this browser.");
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const data = JSON.parse(line);
+            if (data.type === 'progress') {
+              setGithubStatus(data.message);
+            } else if (data.type === 'chunk') {
+              queuedCount++;
+              setGithubStatus(`Queued ${queuedCount} components from GitHub...`);
+              // Push directly to global stats 
+              globalKnowledgeBaseStats.componentsIndexed++;
+            } else if (data.type === 'error') {
+              setGithubStatus(`Error: ${data.message}`);
+              addLog(`GitHub Ingest Error: ${data.message}`, 'error');
+            } else if (data.type === 'done') {
+              setGithubStatus(`Successfully scheduled ${queuedCount} components for ingestion.`);
+              addLog(`GitHub Sync queued ${queuedCount} components.`, 'success');
+            }
+          } catch(e) {
+            console.warn("Failed to parse ndjson", line);
+          }
+        }
+      }
+    } catch (e: any) {
+      setGithubStatus(`Ingestion failed: ${e.message}`);
+      addLog(`GitHub Sync failed: ${e.message}`, 'error');
+    } finally {
+      setIsGithubIngesting(false);
+    }
+  };
+
   const handleVsoIngest = async () => {
     setIsVsoIngesting(true);
     setVsoStatus("Connecting to Azure DevOps...");
@@ -589,6 +818,12 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
           </button>
           <button onClick={() => setActiveTab('vso')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activeTab === 'vso' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
             <div className="flex items-center gap-2"><Code size={16}/> Visual Studio Online</div>
+          </button>
+          <button onClick={() => setActiveTab('github')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activeTab === 'github' ? 'border-slate-300 text-slate-200' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+            <div className="flex items-center gap-2"><Github size={16}/> GitHub</div>
+          </button>
+          <button onClick={() => setActiveTab('inspiration')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activeTab === 'inspiration' ? 'border-amber-500 text-amber-400' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+            <div className="flex items-center gap-2"><MessageSquare size={16}/> Inspiration (Social/Web)</div>
           </button>
           <button onClick={() => setActiveTab('kaggle')} className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${activeTab === 'kaggle' ? 'border-cyan-500 text-cyan-400' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
             <div className="flex items-center gap-2"><BrainCircuit size={16}/> Kaggle</div>
@@ -968,8 +1203,6 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
                   {isVsoIngesting && (
                     <button 
                       onClick={() => {
-                        // We can't easily abort the backend fetch without AbortController plumbing,
-                        // but we can at least stop the frontend polling and reset state.
                         setIsVsoIngesting(false);
                         setVsoStatus('Ingestion cancelled by user.');
                         addLog('VSO Ingestion cancelled by user.', 'warning');
@@ -988,6 +1221,134 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
                   <span className="flex-1">{vsoStatus}</span>
                 </div>
               )}
+            </div>
+          )}
+
+          {activeTab === 'github' && (
+            <div className="space-y-6 animate-in fade-in">
+              <div>
+                <h2 className="text-lg font-semibold text-white flex items-center gap-2 mb-2">
+                  <Github className="text-slate-400" /> GitHub Models
+                </h2>
+                <p className="text-sm text-slate-400">
+                  Ingest all of your open source contributions and repositories using your GitHub token.
+                </p>
+              </div>
+
+              <div className="bg-slate-900/50 p-5 rounded-lg border border-slate-700 space-y-4">
+                <div className="flex items-center gap-3 p-3 bg-emerald-900/20 border border-emerald-500/30 rounded-lg text-emerald-400 text-sm">
+                  <ShieldAlert size={20} />
+                  <div>
+                    <span className="font-bold">Securely Configured</span>
+                    <p className="text-slate-300 text-xs mt-1">Using <code className="bg-slate-800 px-1 rounded">GITHUB_TOKEN</code> from environment variables.</p>
+                  </div>
+                </div>
+
+                <div className="pt-2 flex gap-3">
+                  <button 
+                    onClick={handleGithubIngest}
+                    disabled={isGithubIngesting}
+                    className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white px-6 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
+                  >
+                    {isGithubIngesting ? <RefreshCw size={16} className="animate-spin" /> : <Database size={16} />}
+                    Connect & Ingest
+                  </button>
+                  {isGithubIngesting && (
+                    <button 
+                      onClick={() => {
+                        setIsGithubIngesting(false);
+                        setGithubStatus('Ingestion cancelled by user.');
+                        addLog('GitHub Ingestion cancelled by user.', 'warning');
+                      }}
+                      className="bg-slate-700 hover:bg-slate-600 text-white px-6 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {githubStatus && (
+                <div className="text-sm text-slate-300 bg-slate-900 p-3 rounded-lg border border-slate-700 flex items-start gap-2">
+                  {isGithubIngesting ? <RefreshCw size={16} className="animate-spin text-slate-400 mt-0.5" /> : <CheckCircle size={16} className="text-emerald-400 mt-0.5" />}
+                  <span className="flex-1">{githubStatus}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'inspiration' && (
+            <div className="space-y-4 animate-in fade-in">
+              <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+                <MessageSquare className="text-amber-400" /> Inspiration & Techniques
+              </h2>
+              <p className="text-sm text-slate-400">
+                Found a great idea or technique on LinkedIn or a tech blog? Paste the text or URL here. It will be captured as an external citation, giving you full credit for the idea without hallucinating it as your own past experience.
+              </p>
+              
+              <div className="bg-slate-900 border border-slate-700 p-4 rounded-xl space-y-4">
+                <div className="flex gap-2">
+                  <div className="flex-1 relative group">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500">
+                      <Link size={16} />
+                    </div>
+                    <input 
+                      type="url" 
+                      placeholder="Paste LinkedIn post URL (or embed iframe code) or Article URL..." 
+                      className="w-full bg-slate-800 border border-slate-700 text-white rounded-lg pl-10 pr-4 py-2 text-sm focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-colors"
+                      value={inspirationUrl}
+                      onChange={(e) => setInspirationUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleInspirationUrlSubmit();
+                        }
+                      }}
+                    />
+                  </div>
+                  <button 
+                    onClick={handleInspirationUrlSubmit}
+                    disabled={!inspirationUrl.trim() || isUploading}
+                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg font-medium text-sm transition-colors whitespace-nowrap"
+                  >
+                    Ingest URL
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <div className="absolute inset-0 flex items-center">
+                    <div className="w-full border-t border-slate-700"></div>
+                  </div>
+                  <div className="relative flex justify-center text-sm">
+                    <span className="px-2 bg-slate-900 text-slate-500">OR</span>
+                  </div>
+                </div>
+
+                <div>
+                  <textarea 
+                    className="w-full h-32 bg-slate-800 border border-slate-700 text-white rounded-lg p-3 text-sm focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-colors resize-none mb-2"
+                    placeholder="Paste the raw text of the idea/technique here..."
+                    value={inspirationText}
+                    onChange={(e) => setInspirationText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && e.metaKey) {
+                        e.preventDefault();
+                        handleInspirationTextSubmit();
+                      }
+                    }}
+                  ></textarea>
+                  <div className="flex justify-between items-center">
+                    <div className="text-xs text-slate-500">Press Cmd+Enter (or Ctrl+Enter) to ingest</div>
+                    <button 
+                      onClick={handleInspirationTextSubmit}
+                      disabled={!inspirationText.trim() || isUploading}
+                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg font-medium text-sm transition-colors"
+                    >
+                      Ingest Text
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -1023,6 +1384,22 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
               <p className="text-sm text-slate-400">
                 Visualize the atomic skills, experiences, and summaries currently stored in your local vector database.
               </p>
+
+              <div className="bg-slate-900 border border-slate-700 p-4 rounded-xl space-y-4">
+                <h3 className="text-sm font-semibold text-slate-200">Git Recovery</h3>
+                <p className="text-xs text-slate-400">If your previous ingestions (GitHub, Local Files, etc.) crashed during the embedding phase, you can recover and batch process the raw text chunks directly from the `.nexus` local git storage.</p>
+                <div className="flex flex-wrap gap-2">
+                  <button onClick={() => handleRecoverGit('github')} disabled={isRecovering} className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white border border-slate-600 disabled:opacity-50">Recover GitHub</button>
+                  <button onClick={() => handleRecoverGit('vso')} disabled={isRecovering} className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white border border-slate-600 disabled:opacity-50">Recover ADO</button>
+                  <button onClick={() => handleRecoverGit('stackexchange')} disabled={isRecovering} className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white border border-slate-600 disabled:opacity-50">Recover StackExchange</button>
+                  <button onClick={() => handleRecoverGit('resume_rag')} disabled={isRecovering} className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white border border-slate-600 disabled:opacity-50">Recover Local Files</button>
+                </div>
+                {recoveryStatus && (
+                  <div className="text-xs mt-2 px-3 py-2 bg-emerald-900/20 text-emerald-400 border border-emerald-500/30 rounded flex items-center gap-2">
+                     <RefreshCw size={12} className="animate-spin" /> {recoveryStatus.msg}
+                  </div>
+                )}
+              </div>
 
               {dbError && (
                 <div className="bg-rose-500/10 border border-rose-500/50 text-rose-400 p-3 rounded text-sm">

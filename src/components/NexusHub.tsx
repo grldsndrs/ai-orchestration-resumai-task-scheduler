@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Settings, ToggleLeft, ToggleRight, Bot, CloudRain, Wallet, Database, Brain, Activity, RefreshCw, ShieldAlert, Radio, HelpCircle, CheckCircle2, Trash2, CheckSquare, Square, HardDrive, GitBranch, Globe, Clock, Zap, BarChart3, Wifi, Server, AlertTriangle, Shield, Lock, Unlock, Sliders, ListFilter } from 'lucide-react';
 import { RoutingService } from '../services/RoutingService';
-import { CopilotAgentConfig, QuotaConfig, SimulationConfig } from '../engine/types';
+import { AgentRuntimeConfig, QuotaConfig, SimulationConfig } from '../engine/types';
 import Distributor from '../services/Distributor';
 
 interface NexusHubProps {
@@ -12,13 +12,13 @@ const NexusHub: React.FC<NexusHubProps> = ({ onNavigate }) => {
     const [connectionStatus, setConnectionStatus] = useState<'IDLE' | 'CONNECTED' | 'FAILED'>('IDLE');
     
     // Config State
-    const [agentConfig, setAgentConfig] = useState<CopilotAgentConfig>(RoutingService.getAgentConfig());
+    const [agentConfig, setAgentConfig] = useState<AgentRuntimeConfig>(RoutingService.getAgentConfig());
     const [simConfig, setSimConfig] = useState<SimulationConfig>(RoutingService.getSimConfig());
     const [quotaConfig, setQuotaConfig] = useState<QuotaConfig>(RoutingService.getQuotaConfig());
 
     const [siblingStatus, setSiblingStatus] = useState<'DETECTED' | 'SEARCHING' | 'FAILED'>('SEARCHING');
     const [siblingError, setSiblingError] = useState<string | null>(null);
-    const [copilotMode, setCopilotMode] = useState<string>('UNKNOWN');
+    const [agentMode, setAgentMode] = useState<string>('UNKNOWN');
     const [isSessionReset, setIsSessionReset] = useState(false);
     
     // Server Health State
@@ -74,7 +74,7 @@ const NexusHub: React.FC<NexusHubProps> = ({ onNavigate }) => {
             if (!agentConfig.enabled) {
                 setSiblingStatus('SEARCHING');
                 setSiblingError(null);
-                setCopilotMode('DISABLED');
+                setAgentMode('DISABLED');
                 return;
             }
 
@@ -89,7 +89,7 @@ const NexusHub: React.FC<NexusHubProps> = ({ onNavigate }) => {
                 
                 if (healthRes.ok) {
                     const healthData = await healthRes.json();
-                    setCopilotMode(healthData.copilotMode || 'MANAGED_PROCESS');
+                    setAgentMode(healthData.agentMode || healthData.copilotMode || 'MANAGED_PROCESS');
                     setServerHealth({ status: 'ONLINE', latency });
                 } else {
                     setServerHealth({ status: 'ERROR', latency });
@@ -128,7 +128,7 @@ const NexusHub: React.FC<NexusHubProps> = ({ onNavigate }) => {
         else setSiblingError(null);
     };
 
-    const toggleCapability = (cap: keyof CopilotAgentConfig['capabilities']) => {
+    const toggleCapability = (cap: keyof AgentRuntimeConfig['capabilities']) => {
         const newCaps = { ...agentConfig.capabilities, [cap]: !agentConfig.capabilities[cap] };
         const newConfig = { ...agentConfig, capabilities: newCaps };
         setAgentConfig(newConfig);
@@ -147,7 +147,7 @@ const NexusHub: React.FC<NexusHubProps> = ({ onNavigate }) => {
         RoutingService.updateSimConfig(newConfig);
     };
 
-    const updateAgentSecurity = (key: keyof CopilotAgentConfig['security'], value: any) => {
+    const updateAgentSecurity = (key: keyof AgentRuntimeConfig['security'], value: any) => {
         const newSecurity = { ...agentConfig.security, [key]: value };
         const newConfig = { ...agentConfig, security: newSecurity };
         setAgentConfig(newConfig);

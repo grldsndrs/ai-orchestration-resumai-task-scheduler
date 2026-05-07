@@ -8,6 +8,9 @@
 Log-Info "Booting Server..."
 Global:Kill-Port 3000
 Global:Kill-Port 4173
+Global:Kill-Port 10000
+Global:Kill-Port 10001
+Global:Kill-Port 10002
 
 $nodeModulesPath = Join-Path $Global:mainRepoPath "node_modules"
 if ((Test-Path $nodeModulesPath)) {
@@ -19,6 +22,13 @@ if ((Test-Path $nodeModulesPath)) {
 
 Log-Info "Launching Server..."
 Push-Location $Global:mainRepoPath
-Start-Process -FilePath "npm" -ArgumentList "run dev" -NoNewWindow
+$logPath = "C:\Users\grlds\.msa-control-plane\server-logs.txt"
+$logDir = Split-Path $logPath
+if (-not (Test-Path $logDir)) {
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+}
+
+Log-Info "Logging server output to: $logPath"
+Start-Process -FilePath "powershell.exe" -ArgumentList "-Command `"& { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; npm run dev 2>&1 | Tee-Object -FilePath '$logPath' }`"" -NoNewWindow
 Pop-Location
 Log-Success "Server Online."

@@ -1,86 +1,120 @@
 
-# Resumay_I: Engineering AI Autonomy
+# Resumay_I: Engineering AI Autonomy & Career Refinery
 
 **A Showcase of End-to-End AI Orchestration and Enterprise Integration**
 
 ## 🚀 The Mission
-This repository serves as a public mirror and technical proof-of-concept for the **Resumay_I Task Scheduler**. The core innovation here is not just the application itself, but the **process of its creation**: a fully functional, production-ready Microsoft Outlook Add-in developed and deployed through high-granularity AI System Instructions. 
+This repository serves as a public mirror and technical proof-of-concept for the **Resumay_I Task Scheduler**. The core innovation here is not just the application itself, but the **process of its creation**: a fully functional, production-ready Microsoft Outlook Add-in developed and deployed through high-granularity AI System Instructions.
 
-This project acts as a "Velvet Rope" proxy and control plane for your digital life, protecting your Deep Work slots by intercepting, analyzing, and scheduling incoming tasks using Agentic AI workflows. By ingesting your code, documents, and communication history, it acts as a **Career Refinery**, actively transforming your static output into dynamic, highly viable professional narratives.
+Welcome to the **End-to-End AI Orchestrator**, a state-of-the-art intelligent system disguised as a Microsoft Outlook Add-in. This project acts as a "Velvet Rope" proxy and control plane for your digital life, protecting your Deep Work slots by intercepting, analyzing, and scheduling incoming tasks using Agentic AI workflows.
+
+By ingesting your code, documents, and communication history, the Orchestrator doesn't just manage your calendar—it acts as a **Career Refinery**, actively transforming your static output into dynamic, highly viable professional narratives.
 
 ## 🧠 The Innovation: AI Governance as Code
-Unlike traditional projects, this repository was architected by leveraging advanced **System Prompting (Gemini Series)** to guide an AI through the entire Software Development Lifecycle (SDLC).
+Unlike traditional projects, this repository was architected by leveraging advanced **System Prompting (Gemini Series)** to guide an AI through the entire Software Development Lifecycle (SDLC). 
 
 ### Key Technical Pillars:
-*   **Precision AI Governance:** Utilizing a custom-engineered System Instruction framework to maintain AI control, creativity, and consistency across complex development cycles.
-*   **Autonomous SDLC:** From "Nothing to Deployed"—executing code generation, debugging, and environment hardening using natural language guardrails.
-*   **Enterprise Integration:** A deep-integrated Office JS solution that bridges LLM logic with Microsoft Outlook and the Microsoft Graph API.
-*   **Production MLOps:** Built and deployed within an Azure DevOps (ADO) CI/CD environment, hosted on Azure, and hardened for public network resistance.
+*   **Precision AI Governance:** Utilizing a custom-engineered System Instruction framework to maintain AI control, autonomy, and security.
 
-## 🌟 Key Functional Features
+## 1. Executive Summary
 
-### 1. Multi-Dimensional AI Orchestration
-The system utilizes a custom `Distributor` and `aiExecutor` to route tasks optimally across different AI tiers, protecting free-tier limits and maximizing performance.
-* **Tier 1 (Google Gemini Free Tier)**: Leverages `gemini-3-pro-preview` and `gemini-3-flash-preview` for high-volume tasks, extraction, and RAG contextualization.
-* **Tier 2 (GitHub Models Direct REST - Route C)**: A fallback integration with Azure's `gpt-4o` via GitHub Models, specifically designed to handle "Cross-Route Tier Jumps" when primary routes exhaust their 429 quota limits.
-* **Tier 3 (Route M - Manual User Override)**: Escapes infinite loops and handles ambiguous delegation by breaking the 4th wall and presenting a "Manual Delegation Panel" to the human owner.
+This project implements an advanced Multi-Agent Orchestration platform disguised as a Microsoft Outlook Add-in. Rather than relying on rigid, linear pipelines, the application utilizes a decentralized, autonomous agentic fabric consisting of a central **Orchestrator Agent**, a **Multi-Tier Semantic Router**, and a **Message-Driven Two-Phase RAG Ingestion Pipeline**. It is designed to act as an intelligent gateway, converting raw external context into actionable, persona-driven knowledge nodes while dynamically dodging service limits through proactive "tier jumping" and intelligent queue management.
 
-### 2. Intelligent Ingestion Pipeline (RAG)
-Bring your own context. The application ingests massive amounts of data to provide a "Neural Link" between the AI and your exact capabilities.
-* **Supported Sources**: Raw text, PDFs, GitHub Repositories, Azure DevOps Boards, and StackExchange threads.
-* **Resilient Extraction**: The backend parses chunks and stashes backups in a `gitStorageService`, while the frontend dispatches the chunks dynamically to an `EMBEDDING` task queue for high-fidelity vector mapping.
+## 2. Architecture Component Breakdown
 
-### 3. Career Refinery & Outlook Graph Integration
-The system seamlessly merges the semantic understanding of your skills with your actual MS365 working environment.
-* **Contextual Delegation**: Automatically analyzes inputs and issues `DELEGATE_TASK` action blocks, drafting new Outlook tasks matching specific virtual "Personas" (e.g., Nexus Clerk, Technical Analyst).
-* **Graph API Secure**: Uses safe Microsoft identity exchange (OBO and PKCE where supported) to inject events and tasks directly into your live Outlook application.
+Drawing from standard Multi-Agent Reference Architectures, the system separates concerns into discrete bounds, reflecting a robust distributed system design.
 
-### 4. Advanced System Defense
-* **Breather Protocol**: Mandates 15-minute buffers between cognitively heavy tasks, ensuring high-voltage periods are followed by wind-down states.
-* **Quota Architect Loop**: A background heartbeat that constantly evaluates network stability, shifting baseline AI models between Stability/Preview/Latest branches to maintain uptime.
-* **Leaky Bucket Queue**: The `Distributor` employs a strict 30-second cycle lock for chunk processing via background tabs, eliminating simultaneous traffic spikes.
+### User Application (Integration Layer)
+Designed within the constraints of the Microsoft Office Add-in `iFrame` sandbox, this layer serves as the primary gateway.
+- **`src/components/`**: Houses the modular, React 18/Vite-based User Interface (e.g., `KnowledgeIngestion.tsx`, `ChatPanel.tsx`). It abstracts the task pane and Ribbon commands, acting as the trigger surface for human overrides and context injections.
+- **`src/services/graphService.ts`** & **`src/services/ribbonManager.ts`**: Implement Microsoft Graph API integration via secure OAuth PKCE exchanges and synchronize state across disjointed runtimes using Office roaming settings.
 
-## 🛠️ Tech Stack & Architecture
+### Orchestrator Agent (`src/services/Distributor.ts`)
+The `Distributor` serves as the system's central nervous system—acting as the core **Orchestrator Agent**.
+- **Queue Management**: Implements a localized "Leaky Bucket" strategy, utilizing a strict 30-second cycle lock for background processing to mitigate burst traffic and preserve free-tier limits.
+- **Workflow Management**: Governs state, maintains long-running processes (e.g., massive repository ingestions), and dispatches task commands to specialized agents using a **Message-Driven Communication** paradigm.
 
-*   **Intelligence:** Google Gemini (Custom System Instructions), Microsoft Copilot
-*   **Infrastructure:** Azure Web Apps, Azure DevOps (CI/CD)
-*   **Integration:** Office JS (Outlook), Microsoft Graph API
-*   **Frontend**: React 18, Vite, Tailwind CSS. Designed for constraints under Office Add-in `iFrame` sandboxing.
-*   **Backend**: Node.js/Express. Provides secure relays, RAG vector upserts, chunk extraction, and AI telemetry logging.
-*   **Automation:** PowerShell scripts for environment hardening, manifestation integrity, and production boot-up.
+### Semantic Classifier & Routing (`src/services/RoutingService.ts`, `src/services/AIFeatureMan.ts`)
+- **Intent Resolution**: Intercepts tasks and determines optimal routing to specialized agents.
+- **Failover / Escalation**: Dynamically shifts traffic along tiered architectural routes (e.g., Tier 1: Gemini Pro/Flash vs. Tier 2: GitHub Models REST) based on confidence thresholds and quota ceilings to ensure high availability.
 
-## 📁 Repository Context & Security
-*Note: This is a public-facing, read-only mirror. The active development and deployment pipelines reside within a private Azure DevOps organization.*
+### Knowledge Layer (RAG & Ingestion)
+The architecture diverges into a multi-phase system for grounding facts, mitigating hallucination via high-fidelity context structures.
+- **Backend Extraction**: Node.js endpoints strictly parse, chunk, and securely back up raw input directly to localized git storage (`gitStorageService`), eliminating data loss during timeouts.
+- **Resilient Requeuing (`src/components/KnowledgeIngestion.tsx`)**: The UI utilizes Git Recovery capabilities to iterate through cached chunks. It dispatches them back into the Orchestrator queue (`Distributor.ts`) using **Message-Driven Parallel Fan-Out** for asynchronous semantic embedding and database upserting.
 
-The included **System Instructions** document is the "brain" of this project. It defines the rules for code freezing, loopback shields, manifest integrity, and high-latency resilience that made autonomous deployment possible.
-
-### Security Posture
-* **No Hardcoded Secrets**: Built from the ground up for public distribution. All keys are retrieved via `process.env`.
-* **Zero Trust RAG**: Local vectors prioritize user-sanctioned text extraction. AI tools are strictly scoped via robust system instructions that never emit `.env` states to the client.
-
-## 🚀 Developer Setup
-
-### Local Development Environment
-1. **Clone the Repository**:
-   ```bash
-   git clone <your-repo-url>
-   cd resumay-task-outlook
-   ```
-2. **Install Dependencies**:
-   ```bash
-   npm install
-   ```
-3. **Environment Setup**:
-   Copy `.env.example` to `.env` and fill out your specific tokens (`GEMINI_API_KEY`, `MICROSOFT_CLIENT_ID`, etc.).
-4. **Run the Development Server**:
-   ```bash
-   npm run dev
-   ```
-   *The server binds exclusively to `127.0.0.1:3000` to satisfy Microsoft Add-in domain matching constraints while preserving "Loopback Shield" public network immunity.*
-
-## 🤝 Contributing
-Updates to `.ps1` scripts, manifests, or automated compilation tools require the specific `MODWA` command protocol to unlock the protected `frozen-flow` watcher integrity locks.
+### System Engine Core (`src/engine/`)
+- Contains foundational rules (`core.ts`, `constants.ts`, `types.ts`) for enforcing system limitations and shared agent data schemas, ensuring consistent interactions throughout the **Dynamic Agent Registry**.
 
 ---
-**Architected & Orchestrated by [Your Name]**  
-*Bridging the gap between Physical Data Acquisition and Cognitive AI Systems.*
+
+## 3. High-Level Architectural Flow
+
+The following sequence details how the robust agentic context is built via the two-phase pipeline pattern, utilizing asynchronous messaging.
+
+```mermaid
+sequenceDiagram
+    title Multi-Agent Workflow: Two-Phase RAG and Message-Driven Delegation
+
+    participant User
+    participant Frontend as Frontend (Taskpane)
+    participant Backend as Backend Ingestion Route
+    participant GitStore as Local Git Store
+    participant Dist as Orchestrator Agent (Distributor)
+    participant AI as Specialized Agents (Multi-Tier)
+    participant VectorDB as Vector Database
+
+    User->>Frontend: Upload file / URL / Sync Repo
+    Frontend->>Backend: Post Raw Payload
+    Backend->>Backend: Chunk Payload
+    Backend->>GitStore: Stash raw chunks (.nexus lineage)
+    GitStore-->>Backend: Backup successful
+    Backend-->>Frontend: Return chunk array
+
+    loop Dynamic Chunk Processing (Parallel Fan-Out)
+        Frontend->>Dist: Dispatch TRIAGE command message
+        Dist->>AI: Evaluate Persona (e.g., Recruiter vs Engineer)
+        AI-->>Dist: Return Extracted Skill Nodes
+        
+        loop Chained Task Sequencing
+            Dist->>AI: Dispatch EMBEDDING command message
+            AI-->>Dist: Return Float Vector
+            Dist->>VectorDB: /api/vector/upsert
+            VectorDB-->>Dist: Success
+        end
+    end
+
+    Frontend->>User: RAG Grounding Complete
+```
+
+---
+
+## 4. Key Design Patterns & Intentional Deviations
+
+The architecture utilizes standardized Multi-Agent Patterns but injects crucial context-specific deviations (enhancements) to ensure unparalleled fault tolerance.
+
+### Pattern 1: Asynchronous Two-Phase RAG Ingestion (Intentional Deviation)
+**Standard Pattern:** **Request-Based Synchronous** RAG pipeline handles indexing and processing within a single HTTP lifecycle.
+**Architectural Deviation:** The system *separates the extraction of data from the semantic embedding of data* via a **Message-Driven** broker structure. Backend extraction creates a bulletproof local backup. The frontend then offloads classification (`TRIAGE`) and embedding back to the Orchestrator Agent's queue using **Chained Task Sequencing** and **Parallel Fan-Out**.
+**Why:** This completely averts hard VM timeout boundaries. If an embedding throttles, the Orchestrator intelligently handles retry/requeuing mechanisms to ensure fault tolerance.
+
+### Pattern 2: Tiered Semantic Routing with Fallback ("Cross-Route Tier Jumping")
+**Standard Pattern:** Basic Semantic Router with static LLM configurations.
+**Implementation:** Implements a dynamic failover matrix that functions as a highly available **Agent Registry**.
+- **Tier 1:** Routes high volume RAG processing requests to Gemini free-tier limits.
+- **Tier 2 (Route C):** Routes highly complex, logic-heavy planning requests to Azure `gpt-4o` integrations utilizing GitHub Models Direct REST calls.
+This hierarchy preserves localized GPU logic validation and reserves cost-effective models for large document indexing.
+
+### Pattern 3: Conversation-Aware Orchestration and "Breather Protocols"
+**Standard Pattern:** Standard AI execution has no concept of physiological exhaustion.
+**Implementation:** Recognizes the computational load on biological counterparts (human users) by deploying "Breather Protocols"—mandatory 15-minute buffered wind-down periods generated following complex task delegations. The workflow maintains state via the orchestrator, optimizing user-machine pacing.
+
+### Pattern 4: Layered Integration (Onion Architecture) with Strict Process Segregation
+**Standard Pattern:** Unified single-thread execution in web environments.
+**Implementation:** Microsoft Outlook strictly enforces completely segregated runtimes between Ribbon UI commands and Taskpane applications. The architecture employs a localized state messaging protocol utilizing the `Office.context.roamingSettings` layer. The Orchestrator Agent guarantees unified cross-runtime coordination through synchronized `saveAsync()` triggers, acting as an implicit distributed ledger for disjointed UI components (`src/services/ribbonManager.ts`).
+
+## 5. Security & Governance
+
+- **Zero-Trust Access Management:** Specialized Agents APIs never output standard variables directly to client scopes. The AI pipeline evaluates tasks and selectively triggers "Route M" Manual User Overrides—forcing physically approved explicit requests if delegation encounters extreme ambiguity.
+- **Public Network Immunity:** Manifest structures strictly enforce loopback shields on local networks. The development server bindings are locked to `127.0.0.1:3000` locally, shifting to `0.0.0.0:PORT` fully segregated by `NODE_ENV` in production to prevent IP leakage.
+- **Watcher Lock Mechanisms:** Hardened local watcher scripts lock the baseline workflow codebase via the `MODWA` command protocol, enforcing system integrity constraints.

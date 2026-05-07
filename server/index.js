@@ -120,8 +120,9 @@ const adoService = new AdoService(
 );
 
 console.log(`[Server] 🔐 API_KEY Present: ${!!process.env.API_KEY || !!process.env.GEMINI_API_KEY ? 'Yes (Loaded)' : 'NO (Gemini Disabled)'}`);
-console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${!!process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (Copilot Disabled)'}`);
-console.log(`[Server] 🚀 STARTUP: v13.7.20 (OBO Flow Implementation)`);
+console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${!!process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
+console.log(`[Server] 🚀 STARTUP: v13.8.1 (Term Cleanup & Local Resiliency)`);
+console.log(`[Server] 📦 STORAGE: ${process.env.AzureWebJobsStorage ? 'Azure Cloud' : 'Azurite/Local Fallback'}`);
 
 const app = express();
 
@@ -359,18 +360,21 @@ app.post('/api/survey/hydrate', async (req, res) => {
 
 app.post('/api/setup/bootstrap', async (req, res) => {
     try {
-        const { accessToken: bootstrapToken } = req.body;
+        const { accessToken: bootstrapToken, force } = req.body;
         if (!bootstrapToken) {
             return res.status(400).json({ error: 'accessToken is required for bootstrap.' });
         }
         const accessToken = await GraphUtility.getGraphToken(bootstrapToken);
-        const result = await SetupService.runBootstrap(accessToken);
+        const result = await SetupService.runBootstrap(accessToken, force || false);
         if (result.success) {
             res.json(result);
         } else {
             res.status(500).json(result);
         }
     } catch (error) {
+        if (error.message && (error.message.includes('401') || error.message.includes('OBO_') || error.message.includes('Unauthorized') || error.message.includes('InvalidAuthenticationToken') || error.message.includes('Expired'))) {
+            return res.status(401).json({ error: error.message });
+        }
         res.status(500).json({ error: error.message });
     }
 });
@@ -397,18 +401,39 @@ app.get('/api/ado/workitems', async (req, res) => {
 import { QueueClient } from '@azure/storage-queue';
 
 app.post('/api/worker/trigger', async (req, res) => {
-    const { accessToken: bootstrapToken } = req.body;
+    const bootstrapToken = req.body.accessToken || process.env.GRAPH_ACCESS_TOKEN || 'MOCK_TOKEN_AI_STUDIO_ONLY';
     try {
         const connectionString = process.env.AzureWebJobsStorage || 'UseDevelopmentStorage=true';
         const queueClient = new QueueClient(connectionString, 'nexus-sync-queue');
-        await queueClient.createIfNotExists();
         
-        // Push message to queue
-        const payload = JSON.stringify({ bootstrapToken, timestamp: new Date().toISOString() });
-        await queueClient.sendMessage(Buffer.from(payload).toString('base64'));
+        try {
+            await queueClient.createIfNotExists();
+            const payload = JSON.stringify({ bootstrapToken, timestamp: new Date().toISOString() });
+            await queueClient.sendMessage(Buffer.from(payload).toString('base64'));
+            console.log('[Server] Triggered worker via Azure Storage Queue.');
+        } catch (queueErr) {
+            console.error('[Server] Azurite/Azure Queue unreachable. Queue could not be contacted:', queueErr.message);
+            // Fallback for local development or AI studio if Queue is truly down
+            if (!process.env.WEBSITE_SITE_NAME || isAiStudio || queueErr.code === 'ECONNREFUSED') {
+                console.warn('[Server] Falling back to direct worker invocation (Bypassing Queue)...');
+            } else {
+                throw queueErr;
+            }
+        }
         
-        console.log('[Server] Triggered worker via Azure Storage Queue.');
-        res.json({ success: true, message: 'Worker triggered via queue.' });
+        // Start the worker polling in local dev if not already running
+        // This simulates the worker environment picking up the queue messages
+        if ((!process.env.WEBSITE_SITE_NAME || isAiStudio) && typeof global.workerStarted === 'undefined') {
+            const { default: workerService } = await import('./workerService.js');
+            global.workerStarted = true;
+            workerService.startPolling(bootstrapToken).catch(e => {
+                console.error('[Server] Worker polling failed to start:', e.message);
+                delete global.workerStarted;
+            });
+            console.log('[Server] Local dev environment: Dedicated worker polling started (listening to Queue).');
+        }
+        
+        res.json({ success: true, message: 'Worker triggered (Queue Message Sent).' });
     } catch (e) {
         console.error('[Server] Failed to trigger worker via queue:', e);
         res.status(500).json({ error: e.message });
@@ -418,14 +443,39 @@ app.post('/api/worker/trigger', async (req, res) => {
 app.post('/api/worker/start', async (req, res) => {
     const { accessToken: bootstrapToken } = req.body;
     
-    // In Azure, the WebJob handles polling. We only start it in-process for local development.
-    if (!process.env.WEBSITE_SITE_NAME) {
-        console.log('[Server] Starting embedded worker polling (Local Dev Mode)...');
-        try {
-            workerService.startPolling(bootstrapToken);
-        } catch (e) {
-            console.error('[Server] Failed to start worker polling:', e);
-            return res.status(401).json({ error: 'Failed to start worker polling.' });
+    // In Azure, the WebJob handles polling. We only start it in-process for local development or AI studio.
+    if (!process.env.WEBSITE_SITE_NAME || isAiStudio) {
+        if (typeof global.workerStarted === 'undefined') {
+            console.log('[Server] Starting embedded worker polling (Local Dev Mode)...');
+            try {
+                global.workerStarted = true;
+                await workerService.startPolling(bootstrapToken);
+                return res.json({ success: true, message: 'Worker polling started.' });
+            } catch (e) {
+                console.error('[Server] Failed to start worker polling:', e);
+                delete global.workerStarted;
+                // Must return 401 with the error string so handle401Response catches it
+                return res.status(401).json({ error: e.message || 'Failed to start worker polling.' });
+            }
+        } else {
+             console.log('[Server] Worker polling already running. Updating token and ensuring Graph initialization...');
+             if (bootstrapToken) {
+                 // Minimizing closure traps: Update the single active token the poller uses
+                 workerService.activeBootstrapToken = bootstrapToken;
+                 try {
+                     const realToken = await GraphUtility.getGraphToken(bootstrapToken);
+                     if (realToken !== 'MOCK_TOKEN_AI_STUDIO_ONLY') {
+                         await workerService.initializeFolders(realToken);
+                     }
+                 } catch (e) {
+                     console.warn('[Server] JIT folder init failed during /api/worker/start:', e.message);
+                     if (e.message && e.message.includes('OBO')) {
+                         console.warn('[Server] Returning 401 for running worker due to invalid token.');
+                         return res.status(401).json({ error: e.message });
+                     }
+                 }
+             }
+             return res.json({ success: true, message: 'Worker polling already running.' });
         }
     } else {
         console.log('[Server] Worker start requested. In Azure, this is handled by the continuous WebJob.');
@@ -721,7 +771,10 @@ app.post('/api/assimilate', async (req, res) => {
 });
 
 app.post('/api/stackexchange/sync', async (req, res) => {
-    const userId = process.env.STACKEXCHANGE_USER_ID;
+    const { userId } = req.body;
+    if (!userId) {
+        return res.status(400).json({ error: 'userId is required.' });
+    }
     try {
         const result = await RAGService.syncStackExchange(userId);
         res.json({ status: 'SUCCESS', data: result });
@@ -790,7 +843,13 @@ import { GraphUtility } from './graphUtility.js';
 
 // --- JAS & LAZARUS ENDPOINTS (Phase 3) ---
 app.post('/api/ingest/finalize', async (req, res) => {
-    const { category, analysis, accessToken: bootstrapToken, subject, itemId } = req.body;
+    console.log('[Server] /api/ingest/finalize req.body:', {
+        hasToken: !!req.body.accessToken,
+        category: req.body.category,
+        subject: req.body.subject,
+        itemId: !!req.body.itemId
+    });
+    const { category, analysis, accessToken: bootstrapToken, subject, itemId, attachments, rawBody } = req.body;
     if (!bootstrapToken) return res.status(401).json({ error: 'accessToken is required.' });
     
     if (analysis && analysis.instruction === 'DELEGATE_TO_CLIENT') {
@@ -799,19 +858,22 @@ app.post('/api/ingest/finalize', async (req, res) => {
 
     try {
         const accessToken = await GraphUtility.getGraphToken(bootstrapToken);
-        const type = category === 'MSA: JAS' ? 'JAS' : 'PROJECT';
-        const forensicsMarkdown = type === 'JAS' ? JASService.formatForensicsMarkdown(analysis) : analysis;
+        const type = category === 'MSA: JAS' ? 'JAS' : category === 'MSA: Networking' ? 'NETWORKING' : 'PROJECT';
+        const forensicsMarkdown = type === 'JAS' || type === 'NETWORKING' ? JASService.formatForensicsMarkdown(analysis) : analysis;
         const statusCard = JASService.generateStatusCard(subject, forensicsMarkdown, type);
         
-        const folderName = type === 'JAS' ? '_JAS_Pipeline' : '_Brain_Ingest';
+        const folderName = type === 'JAS' ? '_JAS_Pipeline' : type === 'NETWORKING' ? '_Networking_Pipeline' : '_Brain_Ingest';
         const folderId = await GraphUtility.ensureFolder(accessToken, folderName);
         
         const extendedProps = type === 'JAS' 
-            ? { 'Nexus.JAS.MarketAnalysis': JSON.stringify(analysis) }
-            : { 'Nexus.Project.Analysis': JSON.stringify({ summary: analysis }) };
+            ? { 'Nexus.JAS.MarketAnalysis': JSON.stringify(analysis), 'Nexus.JAS.JobDescription': rawBody || '' }
+            : type === 'NETWORKING'
+            ? { 'Nexus.Networking.Forensics': JSON.stringify(analysis), 'Nexus.Networking.RawBody': rawBody || '' }
+            : { 'Nexus.Project.Analysis': JSON.stringify({ summary: analysis }), 'Nexus.Project.RawBody': rawBody || '' };
             
-        const result = await GraphUtility.createLivingDocument(accessToken, folderId, `[${type}] ${subject}`, statusCard, [category], extendedProps);
+        const result = await GraphUtility.createLivingDocument(accessToken, folderId, `[${type}] ${subject}`, statusCard, [category, 'Pinned'], extendedProps, attachments);
         
+        let adoSuccess = false;
         if (type === 'JAS') {
             try {
                 const taskListId = await GraphUtility.getDefaultTaskList(accessToken);
@@ -819,48 +881,81 @@ app.post('/api/ingest/finalize', async (req, res) => {
             } catch (e) {}
         } else {
             try {
-                await adoService.createWorkItem('Task', `[PROJECT] ${subject}`, analysis);
-            } catch (e) {}
+                const adoItem = await adoService.createWorkItem('Task', `[PROJECT] ${subject}`, analysis);
+                adoSuccess = !!(adoItem && adoItem.id);
+            } catch (e) {
+                console.warn("[Server] ADO Create Failed:", e.message);
+            }
         }
         
         if (itemId) {
             try {
-                const nexusFolderId = await GraphUtility.ensureFolder(accessToken, 'Nexus');
-                const completedFolderId = await GraphUtility.ensureFolder(accessToken, 'Completed', nexusFolderId);
+                // Keep the original item in the inbox per user request
+                // const nexusFolderId = await GraphUtility.ensureFolder(accessToken, 'Nexus');
+                // const completedFolderId = await GraphUtility.ensureFolder(accessToken, 'Completed', nexusFolderId);
                 await GraphUtility.markMessageAsUnread(accessToken, itemId);
-                await GraphUtility.moveMessage(accessToken, itemId, completedFolderId);
+                // await GraphUtility.moveMessage(accessToken, itemId, completedFolderId);
             } catch (e) {
                 console.warn(`[Server] Failed to process original item ${itemId}:`, e.message);
             }
         }
         
         logActivity('INGEST', `Finalized ${type}: "${subject}"`);
-        res.json({ status: 'SUCCESS', data: result });
+        res.json({ status: 'SUCCESS', data: result, adoSuccess });
     } catch (e) {
         console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('Expired'))) {
+            return res.status(401).json({ error: e.message });
+        }
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/scrape', async (req, res) => {
+    const { url } = req.body;
+    if (!url) return res.status(400).json({ error: 'URL is required' });
+    try {
+        const response = await fetch(url, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+            }
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const html = await response.text();
+        // Naive text extraction (strip tags)
+        const text = html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ')
+                         .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, ' ')
+                         .replace(/<[^>]*>?/gm, ' ')
+                         .replace(/\s+/g, ' ')
+                         .trim();
+        res.json({ text: text.substring(0, 5000) });
+    } catch (e) {
+        console.error(`[Scraper] Failed to scrape ${url}:`, e);
         res.status(500).json({ error: e.message });
     }
 });
 
 app.post('/api/ingest/living-document', async (req, res) => {
-    const { subject, category, accessToken: bootstrapToken } = req.body;
+    const { subject, category, accessToken: bootstrapToken, itemId } = req.body;
     if (!bootstrapToken) return res.status(401).json({ error: 'accessToken is required.' });
     
     try {
         const accessToken = await GraphUtility.getGraphToken(bootstrapToken);
-        const livingDoc = await GraphUtility.findLivingDocument(accessToken, subject, category);
+        let livingDoc = await GraphUtility.findLivingDocument(accessToken, subject, category);
         
-        if (!livingDoc) {
+        let targetId = livingDoc ? livingDoc.id : itemId;
+
+        if (!targetId) {
             return res.json({ status: 'NOT_FOUND' });
         }
         
-        // Fetch extended properties for the found living document
+        // Fetch extended properties for the found living document OR original email
         const marketPropId = `String {00020329-0000-0000-C000-000000000046} Name Nexus.JAS.MarketAnalysis`;
         const spinPropId = `String {00020329-0000-0000-C000-000000000046} Name Nexus.JAS.SpinStrategy`;
         const projectPropId = `String {00020329-0000-0000-C000-000000000046} Name Nexus.Project.Analysis`;
         const filterQuery = `id eq '${marketPropId}' or id eq '${spinPropId}' or id eq '${projectPropId}'`;
         
-        const propsRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${livingDoc.id}?$expand=singleValueExtendedProperties($filter=${encodeURIComponent(filterQuery)})`, {
+        const propsRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${targetId}?$expand=singleValueExtendedProperties($filter=${encodeURIComponent(filterQuery)})`, {
             headers: { 'Authorization': `Bearer ${accessToken}` }
         });
         
@@ -873,7 +968,7 @@ app.post('/api/ingest/living-document', async (req, res) => {
         // Also try to fetch attachments for metadata
         let metadata = null;
         try {
-            const attRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${livingDoc.id}/attachments`, {
+            const attRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${targetId}/attachments`, {
                 headers: { 'Authorization': `Bearer ${accessToken}` }
             });
             if (attRes.ok) {
@@ -903,9 +998,12 @@ app.post('/api/ingest/living-document', async (req, res) => {
             });
         }
 
-        res.json({ status: 'SUCCESS', data: livingDoc, metadata });
+        res.json({ status: 'SUCCESS', data: livingDoc || { id: targetId }, metadata });
     } catch (e) {
         console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('Expired'))) {
+            return res.status(401).json({ error: e.message });
+        }
         res.status(500).json({ error: e.message });
     }
 });
@@ -935,7 +1033,10 @@ app.post('/api/tasks/delegate', async (req, res) => {
         
         res.json({ success: true, docId });
     } catch (e) {
-        console.error('[API] Error delegating task:', e);
+        console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('Expired'))) {
+            return res.status(401).json({ error: e.message });
+        }
         res.status(500).json({ error: e.message });
     }
 });
@@ -951,6 +1052,9 @@ app.post('/api/tasks/pending', async (req, res) => {
         res.json({ status: 'SUCCESS', data: tasks });
     } catch (e) {
         console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('Expired'))) {
+            return res.status(401).json({ error: e.message });
+        }
         res.status(500).json({ error: e.message });
     }
 });
@@ -968,6 +1072,9 @@ app.post('/api/tasks/update', async (req, res) => {
         res.json({ status: 'SUCCESS', data: updatedTask });
     } catch (e) {
         console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('Expired'))) {
+            return res.status(401).json({ error: e.message });
+        }
         res.status(500).json({ error: e.message });
     }
 });
@@ -1486,21 +1593,21 @@ app.get('/api/auth/stackexchange/callback', async (req, res) => {
 
 app.get('/api/auth/microsoft/url', (req, res) => {
     const redirectUri = req.query.redirect_uri;
-    const clientId = process.env.MICROSOFT_CLIENT_ID;
+    const clientId = process.env.MICROSOFT_CLIENT_ID?.trim();
     if (!clientId) return res.status(500).json({ error: "Missing MICROSOFT_CLIENT_ID in environment variables." });
 
-    // Scopes for SetupService and OneNote: Mail.ReadWrite, Calendars.ReadWrite, MailboxSettings.ReadWrite, Notes.Create, Notes.Read, offline_access, User.Read, Tasks.ReadWrite
-    const scopes = "Mail.ReadWrite Calendars.ReadWrite MailboxSettings.ReadWrite Notes.Create Notes.Read offline_access User.Read Tasks.ReadWrite";
+    // Scopes for SetupService and OneNote: Mail.ReadWrite, Mail.Send, Calendars.ReadWrite, MailboxSettings.ReadWrite, Notes.Create, Notes.Read, offline_access, User.Read, Tasks.ReadWrite
+    const scopes = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Notes.Create https://graph.microsoft.com/Notes.Read https://graph.microsoft.com/User.Read https://graph.microsoft.com/Tasks.ReadWrite offline_access";
     const url = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${clientId}&response_type=code&redirect_uri=${encodeURIComponent(redirectUri)}&response_mode=query&scope=${encodeURIComponent(scopes)}&state=${encodeURIComponent(redirectUri)}`;
     res.json({ url });
 });
 
 app.get('/api/auth/microsoft/login', (req, res) => {
     const redirectUri = req.query.redirect_uri;
-    const clientId = process.env.MICROSOFT_CLIENT_ID;
+    const clientId = process.env.MICROSOFT_CLIENT_ID?.trim();
     if (!clientId) return res.status(500).send("Missing MICROSOFT_CLIENT_ID in environment variables.");
 
-    const scopes = "Mail.ReadWrite Calendars.ReadWrite MailboxSettings.ReadWrite Notes.Create Notes.Read offline_access User.Read Tasks.ReadWrite";
+    const scopes = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Notes.Create https://graph.microsoft.com/Notes.Read https://graph.microsoft.com/User.Read https://graph.microsoft.com/Tasks.ReadWrite offline_access";
     const url = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${clientId}&response_type=code&redirect_uri=${encodeURIComponent(redirectUri)}&response_mode=query&scope=${encodeURIComponent(scopes)}&state=${encodeURIComponent(redirectUri)}`;
     
     console.log(`[Server] Redirecting to Microsoft Auth URL: ${url}`);
@@ -1511,9 +1618,10 @@ app.get('/api/auth/microsoft/callback', async (req, res) => {
     const { code, state } = req.query;
     const redirect_uri = state; // Retrieve the redirect_uri from the state parameter
     const clientId = process.env.MICROSOFT_CLIENT_ID;
-    const clientSecret = process.env.MICROSOFT_CLIENT_SECRET;
+    const clientSecret = process.env.MICROSOFT_CLIENT_SECRET?.trim();
 
     try {
+        const scopes = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Notes.Create https://graph.microsoft.com/Notes.Read https://graph.microsoft.com/User.Read https://graph.microsoft.com/Tasks.ReadWrite offline_access";
         const tokenResp = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -1522,7 +1630,8 @@ app.get('/api/auth/microsoft/callback', async (req, res) => {
                 client_secret: clientSecret,
                 code,
                 redirect_uri: redirect_uri || '',
-                grant_type: 'authorization_code'
+                grant_type: 'authorization_code',
+                scope: scopes
             })
         });
         
@@ -1538,7 +1647,7 @@ app.get('/api/auth/microsoft/callback', async (req, res) => {
                     // Execute fallback logic IMMEDIATELY, before office.js can potentially crash
                     // 1. Decoupled Communication (Rule 4: localStorage pattern)
                     try {
-                        localStorage.setItem('msa_fallback_token', '${tokenData.access_token}');
+                        localStorage.setItem('msa_fallback_token', '${(tokenData.access_token || '').trim()}');
                         localStorage.setItem('msa_auth_status', 'success_' + Date.now());
                     } catch (e) {
                         console.error("Failed to write to localStorage", e);
@@ -1549,7 +1658,7 @@ app.get('/api/auth/microsoft/callback', async (req, res) => {
                         if (window.opener) {
                             window.opener.postMessage({ 
                                 type: 'OAUTH_AUTH_SUCCESS', 
-                                token: '${tokenData.access_token}', 
+                                token: '${(tokenData.access_token || '').trim()}', 
                                 provider: 'microsoft' 
                             }, '*');
                         }
@@ -1575,7 +1684,7 @@ app.get('/api/auth/microsoft/callback', async (req, res) => {
                                         console.log("Attempting messageParent...");
                                         Office.context.ui.messageParent(JSON.stringify({ 
                                             type: 'OAUTH_AUTH_SUCCESS', 
-                                            token: '${tokenData.access_token}', 
+                                            token: '${(tokenData.access_token || '').trim()}', 
                                             provider: 'microsoft' 
                                         }));
                                     } else {
@@ -1643,6 +1752,9 @@ app.post('/api/onenote/pages', async (req, res) => {
         res.json({ status: 'SUCCESS', data });
     } catch (e) {
         console.error("OneNote Proxy Error:", e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('Expired'))) {
+            return res.status(401).json({ error: e.message });
+        }
         res.status(500).json({ error: e.message });
     }
 });
@@ -1712,6 +1824,9 @@ app.post('/api/onenote/ingest', async (req, res) => {
     res.json({ status: 'SUCCESS', indexedChunks: totalIndexed });
   } catch (e) {
     console.error("OneNote Ingestion Error:", e);
+    if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('Expired'))) {
+        return res.status(401).json({ error: e.message });
+    }
     res.status(500).json({ error: e.message });
   }
 });
@@ -2206,6 +2321,38 @@ app.get('/api/ingest/check-hash/:hash', async (req, res) => {
   }
 });
 
+// 1.45 API to recover missed git chunks
+app.get('/api/ingest/recover-git/:category', async (req, res) => {
+  const { category } = req.params;
+  const limit = parseInt(req.query.limit) || 10;
+  
+  try {
+    const branchName = `lineage/${category.replace(/[^a-zA-Z0-9_\-]/g, '')}`;
+    
+    // Get embedded IDs
+    const existingIds = db.getAllVectors().map(v => v.id);
+    const existingIdsSet = new Set(existingIds);
+    
+    // Check missing components
+    const missingComponents = gitStorageService.getUnprocessedComponents(branchName, existingIdsSet, limit);
+    
+    // Format them for the frontend as standard chunks: { id, text, metadata }
+    const chunks = missingComponents.map(comp => {
+        // comp could be just { text, metadata } + id injected
+        return {
+            id: comp.id,
+            text: comp.text || '',
+            metadata: comp.metadata || {}
+        };
+    });
+    
+    res.json({ status: 'SUCCESS', category, remaining: chunks.length === limit, chunks });
+  } catch (e) {
+    console.error(`Git recovery error for ${category}:`, e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 app.post('/api/ingest/file', upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: "No file uploaded" });
   
@@ -2609,6 +2756,123 @@ app.post('/api/vso/ingest', async (req, res) => {
     res.end();
   } catch (e) {
     console.error("VSO Ingestion Error:", e);
+    if (!res.headersSent) {
+      res.status(500).json({ error: e.message });
+    } else {
+      res.write(JSON.stringify({ type: 'error', message: e.message }) + '\n');
+      res.end();
+    }
+  }
+});
+
+// 1.7 Ingest GitHub Repositories
+app.post('/api/github/ingest', async (req, res) => {
+  const token = process.env.GITHUB_TOKEN;
+  if (!token) return res.status(400).json({ error: "Missing GITHUB_TOKEN in environment variables" });
+
+  const headers = {
+    'Authorization': `Bearer ${token}`,
+    'Accept': 'application/vnd.github.v3+json',
+    'User-Agent': 'Lazarus-Agent-v1'
+  };
+
+  try {
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    res.setHeader('Transfer-Encoding', 'chunked');
+
+    const sendMsg = (obj) => {
+      res.write(JSON.stringify(obj) + '\n');
+    };
+
+    sendMsg({ type: 'progress', message: 'Fetching GitHub repositories...' });
+
+    // 1. Get List of Repos
+    const url = `https://api.github.com/user/repos?sort=updated&direction=desc&per_page=100`;
+    const repoRes = await fetch(url, { headers });
+    if (!repoRes.ok) {
+      const errText = await repoRes.text();
+      throw new Error(`Failed to fetch repositories: ${repoRes.status} ${repoRes.statusText} - ${errText}`);
+    }
+    const repos = await repoRes.json();
+    
+    sendMsg({ type: 'progress', message: `Found ${repos.length} repositories.` });
+
+    const ALLOWED_EXTENSIONS = ['.js', '.ts', '.jsx', '.tsx', '.py', '.cs', '.java', '.md', '.json', '.html', '.css', '.cpp', '.h', '.go', '.rs', '.xmt', '.r', '.m', '.vpp', '.rtf', '.ipynb'];
+
+    // 2. For each repo, get contents
+    for (const repo of repos) {
+      sendMsg({ type: 'progress', message: `Scanning repository: ${repo.full_name}` });
+      
+      const repoText = `GitHub Repository: ${repo.full_name}\nDescription: ${repo.description || 'N/A'}\nURL: ${repo.html_url}\nDefault Branch: ${repo.default_branch}`;
+      const repoId = `github_repo_${repo.id}`;
+      const repoMetadata = { source: 'github', type: 'repository', name: repo.name, full_name: repo.full_name };
+      
+      gitStorageService.storeComponent('github', repoId, {
+        text: repoText,
+        metadata: repoMetadata
+      });
+      sendMsg({ type: 'chunk', chunk: { id: repoId, text: repoText, metadata: repoMetadata } });
+
+      // Fetch file tree
+      sendMsg({ type: 'progress', message: `Fetching file tree for: ${repo.full_name}` });
+      const treeRes = await fetch(`https://api.github.com/repos/${repo.full_name}/git/trees/${repo.default_branch}?recursive=1`, { headers });
+      if (treeRes.ok) {
+        const treeData = await treeRes.json();
+        const files = treeData.tree.filter(item => item.type === 'blob');
+
+        const EXCLUDED_DIRS = [
+          '/dist/', 'dist/', '/build/', 'build/', '/node_modules/', 'node_modules/', 
+          '/out/', 'out/', '/.next/', '.next/', '/.git/', '.git/', '/vendor/', 'vendor/',
+          '/.vite/', '.vite/', '/.vscode/', '.vscode/', '/.idea/', '.idea/', '/coverage/', 'coverage/'
+        ];
+
+        let processedFiles = 0;
+        for (const file of files) {
+          if (processedFiles >= 100) break; // Safety limit
+          
+          if (file.path.endsWith('package-lock.json') || file.path.endsWith('yarn.lock') || file.path.endsWith('pnpm-lock.yaml')) continue;
+          if (EXCLUDED_DIRS.some(dir => file.path.includes(dir))) continue;
+
+          const ext = path.extname(file.path).toLowerCase();
+          if (ALLOWED_EXTENSIONS.includes(ext)) {
+            sendMsg({ type: 'progress', message: `Fetching file: ${file.path} (${processedFiles}/100)` });
+            
+            // Note: GitHub contents API limits file size, it's simpler to fetch via raw/download URL, 
+            // but for a generic tree, we just use the blob URL or download_url if available.
+            let contentRes;
+            try {
+              // Direct fetch from raw.githubusercontent.com is faster and has no API limits
+              const rawUrl = `https://raw.githubusercontent.com/${repo.full_name}/${repo.default_branch}/${file.path}`;
+              contentRes = await fetch(rawUrl, { headers: { 'Authorization': `token ${token}` } });
+            } catch(e) {
+               console.warn(`Failed to fetch ${file.path}`);
+            }
+
+            if (contentRes && contentRes.ok) {
+              let content = await contentRes.text();
+              
+              if (content.length > 25000) {
+                content = content.substring(0, 25000) + '\n\n...[CONTENT TRUNCATED DUE TO SIZE]...';
+              }
+
+              const id = `github_file_${repo.id}_${file.sha}`;
+              const metadata = { source: 'github', type: 'code', repo: repo.full_name, path: file.path, ext };
+              gitStorageService.storeComponent('github', id, { text: content, metadata });
+              sendMsg({ type: 'chunk', chunk: { id, text: content, metadata } });
+              processedFiles++;
+            }
+            
+            // Rate limit prevention
+            await new Promise(r => setTimeout(r, 100));
+          }
+        }
+      }
+    }
+
+    sendMsg({ type: 'done', message: 'SUCCESS' });
+    res.end();
+  } catch (e) {
+    console.error("GitHub Ingestion Error:", e);
     if (!res.headersSent) {
       res.status(500).json({ error: e.message });
     } else {

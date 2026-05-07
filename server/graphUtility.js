@@ -9,8 +9,8 @@ export class GraphUtility {
     static async getAppOnlyToken() {
         // "common" is not supported for the Client Credentials flow. It must target a specific tenant.
         const tenantId = process.env.MICROSOFT_TENANT_ID;
-        const clientId = process.env.MICROSOFT_CLIENT_ID;
-        const clientSecret = process.env.MICROSOFT_CLIENT_SECRET;
+        const clientId = process.env.MICROSOFT_CLIENT_ID?.trim();
+        const clientSecret = process.env.MICROSOFT_CLIENT_SECRET?.trim();
 
         if (!clientId || !clientSecret || !tenantId) {
             throw new Error("Missing credentials. MICROSOFT_TENANT_ID, CLIENT_ID, and CLIENT_SECRET are required in .env for App-Only Token flow.");
@@ -76,9 +76,6 @@ export class GraphUtility {
             },
             categories: categories,
             isRead: false,
-            flag: {
-                flagStatus: "flagged"
-            },
             singleValueExtendedProperties: [
                 {
                     id: "Integer 0x0E07",
@@ -107,6 +104,30 @@ export class GraphUtility {
      * using the On-Behalf-Of (OBO) flow.
      */
     static async getGraphToken(bootstrapToken) {
+        if (!bootstrapToken) {
+            throw new Error("Missing bootstrap token for OBO exchange.");
+        }
+
+        // Fast-path: Check if the token is ALREADY a valid Graph token natively
+        // This solves the "Fallback token is an opaque Ew token" issue.
+        try {
+            const meRes = await fetch('https://graph.microsoft.com/v1.0/me?$select=id', {
+                headers: { 'Authorization': `Bearer ${bootstrapToken}` }
+            });
+            if (meRes.ok) {
+                console.log(`[GraphUtility] Token works directly with Graph API (status OK). Skipping OBO exchange.`);
+                return bootstrapToken;
+            }
+        } catch (e) {
+            console.warn(`[GraphUtility] Graph check failed, proceeding to OBO analysis:`, e.message);
+        }
+
+        // Hard Block for Legacy MSA Identity Tokens (Must be before JWT heuristic)
+        if (bootstrapToken.startsWith('Ew')) {
+            console.error(`[GraphUtility] OBO blocked: Legacy MSA Identity Token detected (Ew...) and direct Graph ping failed.`);
+            throw new Error('OBO_INCOMPATIBLE_MSA_TOKEN');
+        }
+
         const tenantId = 'common';
         const clientId = process.env.MICROSOFT_CLIENT_ID;
         const clientSecret = process.env.MICROSOFT_CLIENT_SECRET;
@@ -114,26 +135,32 @@ export class GraphUtility {
         console.log(`[GraphUtility] Starting OBO exchange for tenant: ${tenantId}, client: ${clientId}`);
         console.log(`[GraphUtility] bootstrapToken: ${bootstrapToken.substring(0, 20)}...`);
 
-        // HEURISTIC: If the token is already a Graph token, return it directly.
-        // Graph tokens are often JWTs with aud: "https://graph.microsoft.com" or "00000003-0000-0000-c000-000000000000"
-        // If it's not a JWT (doesn't have 3 parts), it's likely an opaque Graph token from the popup flow.
+        // HEURISTIC: Check if the token is already a Graph JWT.
         try {
             const parts = bootstrapToken.split('.');
             if (parts.length === 3) {
                 const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString());
-                const aud = payload.aud || payload.appid;
-                if (aud === 'https://graph.microsoft.com' || aud === '00000003-0000-0000-c000-000000000000') {
+                const aud = (payload.aud || payload.appid || '').toLowerCase().trim();
+                
+                const graphAudiences = [
+                    'https://graph.microsoft.com',
+                    'https://graph.microsoft.com/',
+                    '00000003-0000-0000-c000-000000000000'
+                ];
+
+                if (graphAudiences.includes(aud)) {
                     console.log(`[GraphUtility] Token appears to be a direct Graph Access Token (JWT). Skipping OBO exchange.`);
                     return bootstrapToken;
                 }
+                
+                // Personal Account Check: If it's an MSA JWT but NOT for Graph, 
+                // we should NOT return it directly (it would fail To-Do). 
+                // We'll let it fall through to OBO.
             } else {
-                console.log(`[GraphUtility] Token is not a JWT (likely an opaque Graph token). Skipping OBO exchange.`);
-                return bootstrapToken;
+                console.log(`[GraphUtility] Token is not a JWT. Proceeding to OBO exchange attempt.`);
             }
         } catch (e) {
-            // Mandatory Verbosity: Log full exception instead of summary
-            console.warn(`[GraphUtility] Failed to parse token as JWT, assuming it's an opaque Graph token:`, e);
-            return bootstrapToken;
+            console.warn(`[GraphUtility] Failed to parse token as JWT. Proceeding to OBO:`, e.message);
         }
 
         if (!clientId || !clientSecret) {
@@ -172,10 +199,16 @@ export class GraphUtility {
                 }
                 
                 if (errText.includes('invalid_grant') && errText.includes('AADSTS50013')) {
-                    throw new Error(`Invalid or expired token. Please open the taskpane and click 'Authorize Add-in (SSO)' to refresh your session.`);
+                    console.warn(`[GraphUtility] OBO rejected with AADSTS50013 (Assertion issuer is invalid/expired). Assuming the token is already a fully scoped direct Graph Access Token. Falling back to direct use.`);
+                    return bootstrapToken;
                 }
                 
-                throw new Error(`Failed to exchange SSO token for Graph token: ${response.status} ${errText}`);
+                if (errText.includes('AADSTS50027')) {
+                    console.error(`[GraphUtility] OBO rejected token as malformed JWT (AADSTS50027). This is an opaque or incompatible token. Throwing OBO_INCOMPATIBLE_MSA_TOKEN.`);
+                    throw new Error('OBO_INCOMPATIBLE_MSA_TOKEN');
+                }
+                
+                throw new Error(`401 Unauthorized: Failed to exchange SSO token for Graph token: ${response.status} ${errText}`);
             }
 
             const data = await response.json();
@@ -231,13 +264,14 @@ export class GraphUtility {
             },
             categories: [category],
             isRead: false,
-            flag: {
-                flagStatus: "flagged"
-            },
             singleValueExtendedProperties: [
                 {
                     id: "Integer 0x0E07",
                     value: "0"
+                },
+                {
+                    id: "SystemTime 0x0F02",
+                    value: "4500-09-30 00:00:00Z"
                 }
             ]
         };
@@ -266,6 +300,38 @@ export class GraphUtility {
     }
 
     /**
+     * Updates an existing message's properties.
+     */
+    static async updateMessage(accessToken, messageId, payload) {
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}`, {
+            method: 'PATCH',
+            headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Failed to update message: ${res.status} ${errText}`);
+        }
+        return res.json();
+    }
+
+    /**
+     * Removes the pin status from a message by deleting the SystemTime 0x0F02 extended property.
+     */
+    static async removeMessagePin(accessToken, messageId) {
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}/singleValueExtendedProperties/SystemTime 0x0F02`, {
+            method: 'DELETE',
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Failed to remove message pin: ${res.status} ${errText}`);
+        }
+    }
+
+    /**
      * Moves a message to a destination folder.
      */
     static async moveMessage(accessToken, messageId, destinationFolderId) {
@@ -283,24 +349,70 @@ export class GraphUtility {
     }
 
     /**
+     * Adds an HTML item attachment to a message to act as a Post/Report.
+     */
+    static async addHtmlItemAttachment(accessToken, messageId, attachmentName, bodyHtml) {
+        // Outlook file attachment is much safer than itemAttachment
+        const base64Content = Buffer.from(bodyHtml, 'utf8').toString('base64');
+        const payload = {
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            "name": `${attachmentName.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.html`,
+            "contentType": "text/html",
+            "contentBytes": base64Content
+        };
+
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}/attachments`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Failed to add file attachment: ${res.status} ${errText}`);
+        }
+        return await res.json();
+    }
+
+    /**
      * Creates a draft reply with the AI output.
      */
     static async createDraftReply(accessToken, messageId, aiOutput) {
-        const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}/createReply`, {
+        // Step 1: Create the draft reply
+        const createRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}/createReply`, {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                comment: `[Nexus Draft]\n\n${aiOutput}`
-            })
+            headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' }
         });
         
-        if (!res.ok) {
-            const errText = await res.text();
-            throw new Error(`Failed to create draft: ${res.status} ${errText}`);
+        if (!createRes.ok) {
+            const errText = await createRes.text();
+            throw new Error(`Failed to create draft: ${createRes.status} ${errText}`);
         }
-        // createReply returns 202 Accepted, no JSON body usually, but we can check if it has content
-        if (res.status === 202) return { success: true };
-        return res.json();
+        
+        const draftMessage = await createRes.json();
+        
+        // Step 2: Patch the draft message with our AI output
+        // Convert the text output to simple HTML by replacing newlines with <br/>
+        const commentHtml = `<div><strong>[Nexus Draft]</strong><br/><br/>${aiOutput.replace(/\n/g, '<br/>')}</div><br/><hr/>`;
+        const currentBody = draftMessage.body?.content || '';
+        
+        const patchRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${draftMessage.id}`, {
+            method: 'PATCH',
+            headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                body: {
+                    contentType: 'html',
+                    content: commentHtml + currentBody
+                }
+            })
+        });
+
+        if (!patchRes.ok) {
+            const errText = await patchRes.text();
+            throw new Error(`Failed to update draft body: ${patchRes.status} ${errText}`);
+        }
+
+        return await patchRes.json();
     }
 
     /**
@@ -353,7 +465,7 @@ export class GraphUtility {
     /**
      * Creates a new "Living Document" email in a specific folder.
      */
-    static async createLivingDocument(accessToken, folderId, subject, bodyHtml, categories = [], customExtendedProps = {}) {
+    static async createLivingDocument(accessToken, folderId, subject, bodyHtml, categories = [], customExtendedProps = {}, attachments = [], overrideSenderEmail = null) {
         console.log(`[GraphUtility] Creating living document: ${subject} in folder: ${folderId}`);
         
         const singleValueExtendedProperties = [
@@ -364,36 +476,67 @@ export class GraphUtility {
         ];
 
         for (const [key, value] of Object.entries(customExtendedProps)) {
+            const strVal = String(value);
             singleValueExtendedProperties.push({
                 id: `String {00020329-0000-0000-C000-000000000046} Name ${key}`,
-                value: String(value)
+                value: strVal.length > 2000 ? strVal.substring(0, 2000) + '...[TRUNCATED]' : strVal
             });
+        }
+
+        // Get user profile to set sender for draft
+        let userEmail = "";
+        let defaultName = "";
+        try {
+            const userProfile = await GraphUtility.getUserProfile(accessToken);
+            userEmail = userProfile.mail || userProfile.userPrincipalName;
+            defaultName = userProfile.displayName || "";
+        } catch (e) {
+            console.warn("[Graph Utility] Could not get user profile for living document sender", e.message);
+        }
+
+        const outEmail = overrideSenderEmail || userEmail;
+        let outName = defaultName || undefined;
+        if (overrideSenderEmail) {
+            const parts = overrideSenderEmail.split('@')[0].split('.');
+            outName = parts.length > 1 ? `Nexus ${parts[1].charAt(0).toUpperCase() + parts[1].slice(1)}` : overrideSenderEmail;
         }
 
         const payload = {
             subject: subject,
+            sender: outEmail ? { emailAddress: { address: outEmail, name: outName } } : undefined,
+            from: outEmail ? { emailAddress: { address: outEmail, name: outName } } : undefined,
             body: {
                 contentType: "html",
                 content: bodyHtml
             },
             categories: categories,
             isRead: false,
-            flag: {
-                flagStatus: "flagged"
-            },
-            singleValueExtendedProperties: singleValueExtendedProperties
+            singleValueExtendedProperties: singleValueExtendedProperties,
+            attachments: []
         };
 
         if (Object.keys(customExtendedProps).length > 0) {
             payload.hasAttachments = true;
-            payload.attachments = [
+            payload.attachments.push(
                 {
                     "@odata.type": "#microsoft.graph.fileAttachment",
                     "name": "nexus-metadata.json",
                     "contentType": "application/json",
                     "contentBytes": Buffer.from(JSON.stringify(customExtendedProps)).toString('base64')
                 }
-            ];
+            );
+        }
+
+        if (attachments && attachments.length > 0) {
+            payload.hasAttachments = true;
+            attachments.forEach(att => {
+                payload.attachments.push({
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "name": att.name,
+                    "contentType": att.contentType || 'application/octet-stream',
+                    "contentBytes": att.contentBytes
+                });
+            });
         }
 
         // 1. Create message in the folder
@@ -413,7 +556,7 @@ export class GraphUtility {
         
         // Register the command in the whitelist AFTER creation using the native timestamp
         SecurePipeline.registerCommand(subject, bodyHtml, { 
-            categories, 
+            categories: payload.categories, 
             createdDateTime: data.createdDateTime,
             title: subject,
             subject: subject,
@@ -467,7 +610,11 @@ export class GraphUtility {
         });
 
         if (!res.ok) {
-            console.warn(`[GraphUtility] Failed to search for Living Document: ${res.status}`);
+            const errText = await res.text();
+            console.warn(`[GraphUtility] Failed to search for Living Document: ${res.status} ${errText}`);
+            if (res.status === 401 || res.status === 403) {
+                throw new Error(`Graph Search Failed: 401 Unauthorized - ${errText}`);
+            }
             return null;
         }
 
@@ -529,6 +676,8 @@ export class GraphUtility {
      */
     static async getDefaultTaskList(accessToken) {
         // Fetch lists and find the default one in memory, as $filter on wellknownListName may not be supported
+        console.log(`[GraphUtility] Using token for me/todo/lists. First 20 chars: ${accessToken.substring(0, 20)}. Length: ${accessToken.length}`);
+        
         const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists`, {
             headers: { 'Authorization': `Bearer ${accessToken}` }
         });
@@ -623,12 +772,28 @@ export class GraphUtility {
         return data;
     }
 
+    static async getMessage(accessToken, messageId) {
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}?$select=id,subject,parentFolderId,isDraft`, {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        if (!res.ok) {
+            const err = await res.text();
+            throw new Error(`Failed to get message ${messageId}: ${res.status} ${err}`);
+        }
+        return await res.json();
+    }
+
     /**
      * Gets messages from a specific mail folder.
      */
     static async getMessagesFromFolder(accessToken, folderId) {
-        const res = await fetch(`https://graph.microsoft.com/v1.0/me/mailFolders/${folderId}/messages?$top=50`, {
-            headers: { 'Authorization': `Bearer ${accessToken}` }
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/mailFolders/${folderId}/messages?$top=50&$select=id,subject,body,categories,createdDateTime,isDraft,singleValueExtendedProperties&$expand=singleValueExtendedProperties($filter=id eq 'SystemTime 0x0F02' or id eq 'String {00020329-0000-0000-C000-000000000046} Name NexusDependencyIds')`, {
+            headers: { 
+                'Authorization': `Bearer ${accessToken}`,
+                'Cache-Control': 'no-cache, no-store, must-revalidate',
+                'Pragma': 'no-cache'
+            },
+            cache: 'no-store'
         });
         if (!res.ok) {
             const errText = await res.text();
@@ -755,11 +920,24 @@ export class GraphUtility {
     }
 
     /**
+     * Gets the authenticated user's profile.
+     */
+    static async getUserProfile(accessToken) {
+        const res = await fetch('https://graph.microsoft.com/v1.0/me', {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Failed to get user profile: ${res.status} ${errText}`);
+        }
+        return await res.json();
+    }
+
+    /**
      * Sends an email.
      */
     static async sendMail(accessToken, toAddress, subject, bodyHtml) {
         // Register the command in the whitelist before sending
-        // Note: sendMail doesn't return the item, so we don't have a native createdDateTime to hash.
         SecurePipeline.registerCommand(subject, bodyHtml, { 
             toAddress,
             title: subject,
@@ -780,18 +958,27 @@ export class GraphUtility {
             saveToSentItems: "true"
         };
 
-        const res = await fetch(`https://graph.microsoft.com/v1.0/me/sendMail`, {
-            method: 'POST',
-            headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
+        try {
+            const res = await fetch(`https://graph.microsoft.com/v1.0/me/sendMail`, {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
 
-        if (!res.ok) {
-            const errText = await res.text();
-            throw new Error(`Failed to send mail: ${res.status} ${errText}`);
+            if (!res.ok) {
+                const errText = await res.text();
+                console.error(`[GraphUtility] sendMail Failed: ${res.status} ${errText}`);
+                if (res.status === 403) {
+                    console.warn('[GraphUtility] 403 Forbidden may indicate missing "Mail.Send" scope or MSA token sync issue.');
+                }
+                throw new Error(`Failed to send mail: ${res.status} ${errText}`);
+            }
+            
+            console.log(`[GraphUtility] Sent mail and registered command hash for: ${subject}`);
+            return true;
+        } catch (error) {
+            console.error('[GraphUtility] sendMail Error:', error);
+            throw error;
         }
-        
-        console.log(`[GraphUtility] Sent mail and registered command hash for: ${subject}`);
-        return true;
     }
 }

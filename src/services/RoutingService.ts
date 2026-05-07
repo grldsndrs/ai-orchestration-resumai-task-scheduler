@@ -1,7 +1,7 @@
 
 import { 
     QuotaConfig, 
-    CopilotAgentConfig, 
+    AgentRuntimeConfig, 
     SimulationConfig, 
     TaskItem, 
     OutlookItem, 
@@ -34,7 +34,7 @@ export class RoutingService {
         }
     };
 
-    private static agentConfig: CopilotAgentConfig = {
+    private static agentConfig: AgentRuntimeConfig = {
         enabled: false,
         mode: 'MANAGED_PROCESS',
         port: 3000,
@@ -106,7 +106,7 @@ export class RoutingService {
     }
 
     public static getAgentConfig() { return this.agentConfig; }
-    public static updateAgentConfig(cfg: CopilotAgentConfig) { 
+    public static updateAgentConfig(cfg: AgentRuntimeConfig) { 
         this.agentConfig = cfg; 
         this.persist(); 
     }
@@ -120,7 +120,7 @@ export class RoutingService {
     public static async fetchOutlookItems(): Promise<OutlookItem[]> {
         try {
             const token = localStorage.getItem(this.STORAGE_KEY_PREFIX + 'microsoft_token');
-            if (token && token !== 'MOCK_TOKEN_DEV_ONLY') {
+            if (token) {
                 const response = await fetch('https://graph.microsoft.com/v1.0/me/messages?$top=20&$select=id,subject,bodyPreview,categories,lastModifiedDateTime', {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
@@ -173,7 +173,7 @@ export class RoutingService {
     public static async getPendingTasks(): Promise<TaskItem[]> {
         try {
             const token = localStorage.getItem(this.STORAGE_KEY_PREFIX + 'microsoft_token');
-            if (token && token !== 'MOCK_TOKEN_DEV_ONLY') {
+            if (token) {
                 const response = await fetch('/api/tasks/pending', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -289,7 +289,7 @@ export class RoutingService {
             }
 
             // 1. Get Auth URL
-            const origin = window.location.origin.replace('localhost', '127.0.0.1');
+            const origin = window.location.origin;
             fetch(`/api/auth/microsoft/url?redirect_uri=${encodeURIComponent(origin + '/api/auth/microsoft/callback')}`)
                 .then(res => res.json())
                 .then(data => {
@@ -418,7 +418,9 @@ export class RoutingService {
             
             if (!response.ok) {
                 const err = await response.json();
-                throw new Error(err.error || 'Failed to create ADO hierarchy');
+                const error: any = new Error(err.error || 'Failed to create ADO hierarchy');
+                error.rawHierarchy = hierarchy;
+                throw error;
             }
             
             const data = await response.json();
@@ -433,34 +435,36 @@ export class RoutingService {
         const prompt = `
 You are an Agile Portfolio Manager (nexus.strategist) and Program Manager (nexus.architect).
 Decompose the following high-level goal into a SAFe-compliant Azure DevOps (ADO) hierarchy.
-The hierarchy must be: Epic -> Feature -> User Story -> Task.
+The hierarchy MUST follow this exact structure: Epic -> Feature -> User Story -> Task.
 
 Goal: "${goalDescription}"
 
 REQUIREMENTS:
-1. Ensure the Epic is broad enough to encapsulate the entire goal.
-2. Break the Epic into 2-4 logical Features.
-3. Break each Feature into 2-4 actionable User Stories (using "As a... I want to... So that..." format).
-4. Break each User Story into 2-4 concrete technical or operational Tasks.
+1. Epic: Create one Epic that captures the vision of the entire goal.
+2. Features: Identify 2-4 logical Features that represent major components of the Epic.
+3. User Stories: Break each Feature into 2-4 User Stories. Use the format: "As a [persona], I want to [action], so that [value]".
+4. Tasks: Break each User Story into 2-4 concrete, technical, or operational Tasks. These must be the smallest units of work.
+5. Content Quality: Ensure titles are descriptive and descriptions provide clear acceptance criteria or technical steps.
 
-Output strictly in JSON format matching this schema:
+OUTPUT INSTRUCTIONS:
+- You MUST output strictly valid JSON.
+- Do NOT include any explanations, markdown code blocks, or text outside the JSON object.
+- The JSON must match this structure exactly:
+
 {
   "epic": {
-    "title": "Epic Title",
-    "description": "Epic Description",
+    "title": "...",
+    "description": "...",
     "features": [
       {
-        "title": "Feature Title",
-        "description": "Feature Description",
+        "title": "...",
+        "description": "...",
         "stories": [
           {
-            "title": "User Story Title",
-            "description": "User Story Description",
+            "title": "...",
+            "description": "...",
             "tasks": [
-              {
-                "title": "Task Title",
-                "description": "Task Description"
-              }
+              { "title": "...", "description": "..." }
             ]
           }
         ]
@@ -471,11 +475,11 @@ Output strictly in JSON format matching this schema:
 `;
         
         try {
-            // Route C is the Copilot/GPT-4 route
+            // Route C is the high-fidelity route (GPT-4o)
             const response = await this.runAgenticWorkflow('C', { highFidelity: prompt });
             
-            if (response && response.status === 'SUCCESS' && response.result && response.result.text) {
-                let jsonText = response.result.text;
+            if (response && response.text) {
+                let jsonText = response.text;
                 // Strip markdown formatting if present
                 jsonText = jsonText.replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '');
                 
@@ -483,9 +487,15 @@ Output strictly in JSON format matching this schema:
                 console.log("[ADO] Generated Hierarchy:", hierarchy);
                 
                 // Push to ADO
-                const adoResult = await this.createAdoHierarchy(hierarchy);
-                return adoResult;
+                try {
+                    const adoResult = await this.createAdoHierarchy(hierarchy);
+                    return adoResult;
+                } catch (adoErr: any) {
+                    adoErr.rawHierarchy = hierarchy;
+                    throw adoErr;
+                }
             } else {
+                console.warn("[RoutingService] Invalid response from AI:", response);
                 throw new Error("Failed to generate hierarchy from AI.");
             }
         } catch (e) {
@@ -628,11 +638,21 @@ ${strategy.emailStructure.closingAsk}
             // AI-Driven Request: Generate embedding via AIFeatureMan
             const embedding = await AIFeatureMan.getInstance().getEmbedding(query, isCritical);
 
+            // --- PROACTIVE TOP-K REVERSE CALCULATION ---
+            // Instead of requesting 999k chunks and relying on backend trimming, 
+            // we proactively limit based on a safe heuristic for the mid-tier models (128k context).
+            const estimatedBaseTokens = Math.ceil(query.length / 4) + 2000; // query + safety history buffer
+            const targetTierTokens = 120000; // targeting the 128k tier
+            const remainingBudget = Math.max(5000, targetTierTokens - estimatedBaseTokens);
+            const topK = Math.min(40, Math.floor(remainingBudget / 500)); // ~500 tokens per chunk
+
+            console.log(`[RoutingService] 🧠 Proactive RAG Strategy: Budgeting ${remainingBudget} tokens -> Requesting topK: ${topK}`);
+
             // Standard Data Request: Query vector store with embedding
             const response = await fetch('/api/rag/query', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ query, embedding, topK: 999999, stratify: true, maxPerGroup: 15 })
+                body: JSON.stringify({ query, embedding, topK, stratify: true, maxPerGroup: 15 })
             });
 
             if (response.ok) {
@@ -699,7 +719,7 @@ Execution Guidelines:
     public static async markTaskScheduled(id: string, time: string): Promise<void> {
         try {
             const token = localStorage.getItem(this.STORAGE_KEY_PREFIX + 'microsoft_token');
-            if (token && token !== 'MOCK_TOKEN_DEV_ONLY') {
+            if (token) {
                 const response = await fetch('/api/tasks/update', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },

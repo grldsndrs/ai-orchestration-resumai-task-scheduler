@@ -1,5 +1,29 @@
 import React, { useState, useEffect } from "react";
 import { Routes, Route, Link, useLocation, useNavigate, Navigate } from "react-router-dom";
+
+const StandbyScreen = () => (
+  <div className="flex h-screen w-full flex-col items-center justify-center bg-slate-900 text-slate-200 font-sans">
+    <div className="mb-4 max-w-md rounded-lg bg-slate-800 p-8 shadow-2xl text-center border border-slate-700 mx-4">
+      <div className="flex justify-center mb-6">
+        <div className="w-16 h-16 bg-slate-900 rounded-full flex items-center justify-center border-2 border-slate-700 shadow-inner">
+          <svg className="w-8 h-8 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+          </svg>
+        </div>
+      </div>
+      <h1 className="mb-3 text-2xl font-bold tracking-tight text-white">Standby Mode</h1>
+      <p className="text-sm text-slate-400 leading-relaxed">
+        This application operates within the constrained Office.js security sandbox and requires native Outlook Desktop Client context.
+      </p>
+      <div className="mt-8 pt-6 border-t border-slate-700/50">
+        <p className="text-xs text-slate-500">
+          Preview deployment disabled for this host (AI Studio | .run.app).
+        </p>
+      </div>
+    </div>
+  </div>
+);
+
 import {
   ShieldCheck,
   Zap,
@@ -16,7 +40,8 @@ import {
   Play,
   Briefcase,
   Rocket,
-  Target
+  Target,
+  Users
 } from "lucide-react";
 import { ENGINE_CONSTANTS } from "./engine/constants";
 import {
@@ -39,9 +64,11 @@ import Distributor from "./services/Distributor";
 // New Hierarchical Components
 import CommandCenter from "./components/CommandCenter";
 import ApplicationHub from "./components/ApplicationHub";
+import ValidationMatrix from "./components/ValidationMatrix";
 import { ProjectEvolution } from "./components/ProjectEvolution";
 import { AdminLayout } from "./components/AdminLayout";
 import SurveyWorkspace from "./components/SurveyWorkspace";
+import NetworkingWorkspace from "./components/NetworkingWorkspace";
 import ManualDelegationPanel from "./components/ManualDelegationPanel";
 
 const QuotaHUD = () => {
@@ -132,8 +159,8 @@ const QuotaHUD = () => {
   const proLimit = serverStats?.dailyLimits?.A ?? 100;
   const flashReq = serverStats?.rpd?.B ?? 0;
   const flashLimit = serverStats?.dailyLimits?.B ?? 100;
-  const copilotReq = serverStats?.rpd?.C ?? 0;
-  const copilotLimit = serverStats?.dailyLimits?.C ?? 2;
+  const githubModelsReq = serverStats?.rpd?.C ?? 0;
+  const githubModelsLimit = serverStats?.dailyLimits?.C ?? 2;
 
   return (
     <div className="flex items-center gap-4 px-2">
@@ -188,13 +215,13 @@ const QuotaHUD = () => {
           <div className="flex flex-col gap-0.5">
             {renderCircuitBreaker("PRO", serverStats.cooldownUntil?.A || 0)}
             {renderCircuitBreaker("FLASH", serverStats.cooldownUntil?.B || 0)}
-            {renderCircuitBreaker("COPILOT", serverStats.cooldownUntil?.C || 0)}
+            {renderCircuitBreaker("G.MODELS", serverStats.cooldownUntil?.C || 0)}
           </div>
 
           <div className="h-6 w-px bg-slate-700 mx-1"></div>
           {renderDailyBar("Pro Req", proReq, proLimit, "bg-indigo-500")}
           {renderDailyBar("Flash Req", flashReq, flashLimit, "bg-amber-500")}
-          {renderDailyBar("Copilot", copilotReq, copilotLimit, "bg-cyan-500")}
+          {renderDailyBar("G.Models", githubModelsReq, githubModelsLimit, "bg-cyan-500")}
           <div className="h-6 w-px bg-slate-700 mx-1"></div>
         </>
       ) : (
@@ -224,6 +251,10 @@ const QuotaHUD = () => {
 };
 
 const App: React.FC = () => {
+  if (window.location.hostname.endsWith('.run.app')) {
+    return <StandbyScreen />;
+  }
+
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -289,6 +320,19 @@ const App: React.FC = () => {
       return [];
     }
   });
+
+  const [activeJAM, setActiveJAM] = useState(() => {
+    try {
+      return localStorage.getItem("msa_active_jam") || "";
+    } catch {
+      return "";
+    }
+  });
+
+  const updateJAM = (jam: string) => {
+    setActiveJAM(jam);
+    localStorage.setItem("msa_active_jam", jam);
+  };
 
   useEffect(() => {
     if (persistentMarketAnalysis) localStorage.setItem("msa_market_analysis", JSON.stringify(persistentMarketAnalysis));
@@ -463,11 +507,13 @@ const App: React.FC = () => {
           <nav className="flex-shrink-0 bg-slate-900 border-b border-slate-800 flex items-center px-2 overflow-x-auto no-scrollbar z-20 h-12 gap-1 shadow-md">
             <NavLink to="/command-center" icon={Target} label="1. Command Center" />
             <NavLink to="/application-hub" icon={Briefcase} label="2. Application Hub" />
-            <NavLink to="/project-evolution" icon={Rocket} label="3. Project Evolution" />
+            <NavLink to="/validation-matrix" icon={ShieldCheck} label="3. Validation Matrix" />
+            <NavLink to="/project-evolution" icon={Rocket} label="4. Project Evolution" />
             
             <div className="h-6 w-px bg-slate-700 mx-2 flex-shrink-0"></div>
             
             <NavLink to="/knowledge" icon={Database} label="Knowledge Base" />
+            <NavLink to="/networking-workspace" icon={Users} label="Networking" />
             <NavLink to="/analysis" icon={BarChart2} label="Report" />
             <NavLink to="/admin" icon={Settings} label="Admin / Governance" />
           </nav>
@@ -486,8 +532,10 @@ const App: React.FC = () => {
                   setPendingDrills={setPendingDrills}
                   marketAnalysis={persistentMarketAnalysis}
                   jobDescription={persistentJobDescription}
+                  onJAMGenerated={(text: string) => updateJAM(text)}
                 />
               } />
+              <Route path="/validation-matrix" element={<ValidationMatrix initialContent={activeJAM} />} />
               <Route path="/project-evolution" element={
                 <ProjectEvolution 
                   onAnalysisComplete={setRefineryReport}
@@ -529,6 +577,7 @@ const App: React.FC = () => {
                 />
               } />
               <Route path="/survey-workspace" element={<SurveyWorkspace />} />
+              <Route path="/networking-workspace" element={<NetworkingWorkspace />} />
             </Routes>
           </div>
         </main>

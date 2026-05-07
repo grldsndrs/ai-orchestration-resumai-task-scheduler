@@ -6,99 +6,183 @@ import Distributor from '../services/Distributor';
 // Determine API Base URL dynamically
 const getApiBaseUrl = () => {
     if (typeof window !== 'undefined') {
-        return window.location.origin;
+        let origin = window.location.origin;
+        if (origin.includes('localhost:')) {
+            return origin.replace('localhost:', '127.0.0.1:');
+        }
+        return origin;
     }
     return 'https://127.0.0.1:3000'; // Fallback for local dev
 };
 
 const API_BASE_URL = getApiBaseUrl();
 
+export const handle401Response = (res: Response) => {
+    if (res.status === 401) {
+        console.warn("[Commands] Auth token 401 rejection... Clearing caches and forcing dialog auth.");
+        localStorage.removeItem('msa_fallback_token');
+        localStorage.removeItem('nexus_microsoft_token');
+        localStorage.removeItem('msa_microsoft_token');
+        localStorage.setItem('force_dialog_auth', 'true');
+        
+        try {
+            if (typeof Office !== 'undefined' && Office.context && Office.context.roamingSettings) {
+                Office.context.roamingSettings.remove('nexus_microsoft_token');
+                Office.context.roamingSettings.remove('msa_fallback_token');
+                Office.context.roamingSettings.saveAsync();
+            }
+        } catch (e) {
+            console.error("[Commands] Failed to clear roamingSettings on 401", e);
+        }
+    }
+};
+
 const openAuthDialog = (): Promise<string> => {
     return new Promise((resolve, reject) => {
-        const origin = window.location.origin.replace('localhost', '127.0.0.1');
+        let origin = window.location.origin;
+        
         const redirectUri = `${origin}/api/auth/microsoft/callback`;
         const loginUrl = `${origin}/api/auth/microsoft/login?redirect_uri=${encodeURIComponent(redirectUri)}`;
 
-        Office.context.ui.displayDialogAsync(loginUrl, { height: 60, width: 30, promptBeforeOpen: false }, (asyncResult) => {
-            if (asyncResult.status === Office.AsyncResultStatus.Failed) {
-                reject(new Error('Dialog failed: ' + asyncResult.error.message));
+        if (typeof Office !== 'undefined' && Office.context && Office.context.ui && Office.context.ui.displayDialogAsync) {
+            Office.context.ui.displayDialogAsync(loginUrl, { height: 60, width: 30, promptBeforeOpen: false }, (asyncResult) => {
+                if (asyncResult.status === Office.AsyncResultStatus.Failed) {
+                    reject(new Error('Dialog failed: ' + asyncResult.error.message));
+                    return;
+                }
+                
+                const dialog = asyncResult.value;
+                
+                const handleStorageFallback = (event: StorageEvent) => {
+                    if (event.key === 'msa_fallback_token' && event.newValue) {
+                        const token = event.newValue;
+                        localStorage.removeItem('msa_fallback_token');
+                        localStorage.removeItem('msa_auth_status');
+                        localStorage.removeItem('force_dialog_auth');
+                        window.removeEventListener('storage', handleStorageFallback);
+                        dialog.close();
+                        resolve(token);
+                    }
+                };
+                window.addEventListener('storage', handleStorageFallback);
+
+                dialog.addEventHandler(Office.EventType.DialogMessageReceived, (arg: any) => {
+                    try {
+                        let messageFromDialog;
+                        if (typeof arg.message === 'string') {
+                            try {
+                                messageFromDialog = JSON.parse(arg.message);
+                            } catch (parseError) {
+                                if (arg.message.includes('eyJ')) {
+                                    messageFromDialog = { type: 'OAUTH_AUTH_SUCCESS', token: arg.message };
+                                } else {
+                                    messageFromDialog = { type: 'UNKNOWN', data: arg.message };
+                                }
+                            }
+                        } else if (typeof arg.message === 'object') {
+                            messageFromDialog = arg.message;
+                        } else {
+                            messageFromDialog = { type: 'UNKNOWN', data: arg.message };
+                        }
+                        
+                        if (messageFromDialog.type === 'OAUTH_AUTH_SUCCESS') {
+                            window.removeEventListener('storage', handleStorageFallback);
+                            localStorage.removeItem('force_dialog_auth');
+                            dialog.close();
+                            resolve(messageFromDialog.token);
+                        } else if (messageFromDialog.type === 'OAUTH_AUTH_ERROR') {
+                            window.removeEventListener('storage', handleStorageFallback);
+                            dialog.close();
+                            reject(new Error('Auth Error: ' + messageFromDialog.error));
+                        }
+                    } catch (e) {
+                        console.error("Error parsing dialog message:", e);
+                    }
+                });
+                
+                dialog.addEventHandler(Office.EventType.DialogEventReceived, (arg: any) => {
+                    if (arg.error === 12006) {
+                        window.removeEventListener('storage', handleStorageFallback);
+                        reject(new Error('Dialog closed by user.'));
+                    }
+                });
+            });
+        } else {
+            // Standard Web Browser Fallback (e.g. running in AI Studio UI or Web Dev out of Outlook context)
+            const authWindow = window.open(loginUrl, 'oauth_popup', 'width=600,height=700');
+            if (!authWindow) {
+                reject(new Error('Popup blocked. Please allow popups.'));
                 return;
             }
-            
-            const dialog = asyncResult.value;
-            
+
             const handleStorageFallback = (event: StorageEvent) => {
                 if (event.key === 'msa_fallback_token' && event.newValue) {
                     const token = event.newValue;
                     localStorage.removeItem('msa_fallback_token');
                     localStorage.removeItem('msa_auth_status');
+                    localStorage.removeItem('force_dialog_auth');
                     window.removeEventListener('storage', handleStorageFallback);
-                    dialog.close();
+                    // Do not attempt to remove handleMessage immediately, handleMessage will drop out of scope soon
+                    authWindow.close();
                     resolve(token);
                 }
             };
             window.addEventListener('storage', handleStorageFallback);
 
-            dialog.addEventHandler(Office.EventType.DialogMessageReceived, (arg: any) => {
-                try {
-                    let messageFromDialog;
-                    if (typeof arg.message === 'string') {
-                        try {
-                            messageFromDialog = JSON.parse(arg.message);
-                        } catch (parseError) {
-                            if (arg.message.includes('eyJ')) {
-                                messageFromDialog = { type: 'OAUTH_AUTH_SUCCESS', token: arg.message };
-                            } else {
-                                messageFromDialog = { type: 'UNKNOWN', data: arg.message };
-                            }
-                        }
-                    } else if (typeof arg.message === 'object') {
-                        messageFromDialog = arg.message;
-                    } else {
-                        messageFromDialog = { type: 'UNKNOWN', data: arg.message };
-                    }
-                    
-                    if (messageFromDialog.type === 'OAUTH_AUTH_SUCCESS') {
-                        window.removeEventListener('storage', handleStorageFallback);
-                        dialog.close();
-                        resolve(messageFromDialog.token);
-                    } else if (messageFromDialog.type === 'OAUTH_AUTH_ERROR') {
-                        window.removeEventListener('storage', handleStorageFallback);
-                        dialog.close();
-                        reject(new Error('Auth Error: ' + messageFromDialog.error));
-                    }
-                } catch (e) {
-                    console.error("Error parsing dialog message:", e);
+            const handleMessage = (event: MessageEvent) => {
+                const eventOrigin = event.origin;
+                if (eventOrigin !== window.location.origin && !eventOrigin.includes('127.0.0.1')) {
+                    return;
                 }
-            });
-            
-            dialog.addEventHandler(Office.EventType.DialogEventReceived, (arg: any) => {
-                if (arg.error === 12006) {
+                if (event.data?.type === 'OAUTH_AUTH_SUCCESS' && event.data?.provider === 'microsoft') {
+                    window.removeEventListener('message', handleMessage);
                     window.removeEventListener('storage', handleStorageFallback);
-                    reject(new Error('Dialog closed by user.'));
+                    localStorage.removeItem('force_dialog_auth');
+                    resolve(event.data.token);
                 }
-            });
-        });
+            };
+            window.addEventListener('message', handleMessage);
+        }
     });
 };
 
 // Helper function to get access token
 export const getAccessToken = async (): Promise<string> => {
+
+    const cacheToken = (t: string) => {
+        try {
+            localStorage.setItem('nexus_microsoft_token', t);
+        } catch(e) {}
+        try {
+            if (typeof Office !== 'undefined' && Office.context && Office.context.roamingSettings) {
+                Office.context.roamingSettings.set('nexus_microsoft_token', t);
+                Office.context.roamingSettings.saveAsync();
+            }
+        } catch(e) {}
+        return t;
+    };
+
+    const forceDialog = localStorage.getItem('force_dialog_auth');
+    if (forceDialog === 'true') {
+        console.warn("[Commands] force_dialog_auth flag is set. Bypassing SSO and forcing popup.");
+        return cacheToken(await openAuthDialog());
+    }
+
     try {
         const storedToken = localStorage.getItem('msa_fallback_token') || localStorage.getItem('nexus_microsoft_token') || localStorage.getItem('msa_microsoft_token');
-        if (storedToken) {
+        if (storedToken && storedToken !== 'null' && storedToken !== 'undefined') {
             console.log(`[Commands] getAccessToken: Returning token from localStorage (length: ${storedToken.length})`);
             return storedToken;
         }
     } catch (e) {
         // ignore
     }
-    
+
     if (typeof Office !== 'undefined' && Office.context) {
         try {
             if (Office.context.roamingSettings) {
                 const roamingToken = Office.context.roamingSettings.get('nexus_microsoft_token');
-                if (roamingToken) {
+                if (roamingToken && roamingToken !== 'null' && roamingToken !== 'undefined') {
                     console.log(`[Commands] getAccessToken: Returning token from roamingSettings (length: ${roamingToken.length})`);
                     return roamingToken as string;
                 }
@@ -109,25 +193,32 @@ export const getAccessToken = async (): Promise<string> => {
 
         if (Office.context.requirements && !Office.context.requirements.isSetSupported('IdentityAPI', '1.3')) {
             console.warn("IdentityAPI 1.3 not supported. Falling back to dialog.");
-            return await openAuthDialog();
+            return cacheToken(await openAuthDialog());
         }
+
         if ((Office as any).auth && typeof (Office as any).auth.getAccessToken === 'function') {
             try {
-                const token = await (Office.auth as any).getAccessToken({ allowSignInPrompt: false, allowConsentPrompt: false, forMSGraphAccess: true });
-                console.log(`[Commands] getAccessToken: Returning token from Office.auth (length: ${token.length})`);
-                return token;
+                console.log("[Commands] Attempting to get Microsoft SSO token...");
+                const token = await (Office.auth as any).getAccessToken({ allowSignInPrompt: true, allowConsentPrompt: true, forMSGraphAccess: true });
+                if (token && token.startsWith('Ew')) {
+                    console.warn("[Commands] SSO provided an OBO-incompatible legacy MSA token. Falling back to auth dialog.");
+                    return cacheToken(await openAuthDialog());
+                }
+                console.log(`[Commands] getAccessToken: Returning valid SSO token`);
+                return cacheToken(token);
             } catch (e: any) {
                 console.error("[Commands] Failed to get Office access token", e);
                 console.log("[Commands] Falling back to auth dialog...");
-                return await openAuthDialog();
+                return cacheToken(await openAuthDialog());
             }
-        } else {
-            console.warn("Office.auth not available. Falling back to dialog.");
-            return await openAuthDialog();
         }
+        
+        console.warn("Office.auth not available. Falling back to dialog.");
+        return cacheToken(await openAuthDialog());
     }
-    console.log(`[Commands] getAccessToken: Returning mock_token`);
-    return 'mock_token';
+    
+    console.log("[Commands] Office context not available. Launching standalone web auth dialog.");
+    return cacheToken(await openAuthDialog());
 };
 
 // Initialize GraphService (assuming token is handled/stored securely, or we use Office.js SSO)
@@ -237,6 +328,7 @@ export async function assimilateMicroIngestion(event: Office.AddinCommands.Event
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text, attachments: attachmentData, itemId: restId })
         });
+        handle401Response(response);
 
         if (!response.ok) {
             throw new Error(`Assimilation failed: ${response.statusText}`);
@@ -260,7 +352,8 @@ export async function syncStackExchange(event: Office.AddinCommands.Event) {
     console.log('[Commands] syncStackExchange triggered');
     try {
         await showNotification(event, "Sync", "Syncing StackExchange...");
-        await fetch(`${API_BASE_URL}/api/stackexchange/sync`, { method: 'POST' });
+        const res = await fetch(`${API_BASE_URL}/api/stackexchange/sync`, { method: 'POST' });
+        handle401Response(res);
         await showNotification(event, "Sync", "✅ StackExchange Sync Complete");
     } catch (e) {
         console.error(e);
@@ -274,11 +367,12 @@ export async function syncGitHub(event: Office.AddinCommands.Event) {
     console.log('[Commands] syncGitHub triggered');
     try {
         await showNotification(event, "Sync", "Syncing GitHub...");
-        await fetch(`${API_BASE_URL}/api/github/sync`, {
+        const res = await fetch(`${API_BASE_URL}/api/github/sync`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ repoName: 'user/repo' }) // Placeholder, should be dynamic
         });
+        handle401Response(res);
         await showNotification(event, "Sync", "✅ GitHub Sync Complete");
     } catch (e) {
         console.error(e);
@@ -292,11 +386,12 @@ export async function syncADO(event: Office.AddinCommands.Event) {
     console.log('[Commands] syncADO triggered');
     try {
         await showNotification(event, "Sync", "Syncing ADO...");
-        await fetch(`${API_BASE_URL}/api/ado/sync`, {
+        const res = await fetch(`${API_BASE_URL}/api/ado/sync`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ projectName: 'project' }) // Placeholder, should be dynamic
         });
+        handle401Response(res);
         await showNotification(event, "Sync", "✅ ADO Sync Complete");
     } catch (e) {
         console.error(e);
@@ -344,6 +439,7 @@ export async function executeJASForensicsCore(text: string, subject: string, ite
             itemId: itemId
         })
     });
+    handle401Response(response);
     
     console.log('[Commands] Waiting for response JSON...');
     if (!response.ok) {
@@ -416,12 +512,41 @@ export async function ingestProject(event: Office.AddinCommands.Event) {
             });
         });
 
+        // Extract attachments
+        const attachments = item.attachments || [];
+        const attachmentDataData: any[] = [];
+        
+        for (const attachment of attachments) {
+            if (attachment.isInline) continue; // Skip inline images
+            
+            try {
+                const contentRes = await new Promise<any>((resolve, reject) => {
+                    item.getAttachmentContentAsync(attachment.id, (result) => {
+                        if (result.status === Office.AsyncResultStatus.Succeeded) {
+                            resolve(result.value);
+                        } else {
+                            reject(result.error);
+                        }
+                    });
+                });
+                
+                attachmentDataData.push({
+                    name: attachment.name,
+                    contentType: attachment.contentType,
+                    contentBytes: contentRes.content,
+                    format: contentRes.format
+                });
+            } catch (e) {
+                console.error(`[Commands] Failed to get attachment content for ${attachment.name}`, e);
+            }
+        }
+
         console.log('[Commands] Getting access token...');
         const token = await getAccessToken();
         console.log('[Commands] Successfully got access token.');
 
         console.log('[Commands] Running project analysis via AIFeatureMan...');
-        const analysisResult = await AIFeatureMan.getInstance().performProjectAnalysis(text);
+        const analysisResult = await AIFeatureMan.getInstance().performProjectAnalysis(text, attachmentDataData);
 
         if (analysisResult && analysisResult.instruction === 'DELEGATE_TO_CLIENT') {
             Office.context.roamingSettings.set('nexus_pending_manual_action', JSON.stringify({
@@ -450,7 +575,8 @@ export async function ingestProject(event: Office.AddinCommands.Event) {
                 analysis: analysisResult.analysis,
                 accessToken: token,
                 subject: item.subject,
-                itemId: restId
+                itemId: restId,
+                attachments: attachmentDataData
             })
         });
         
@@ -467,10 +593,18 @@ export async function ingestProject(event: Office.AddinCommands.Event) {
         }
         const data = await response.json();
         console.log('[Commands] Project Ingestion result:', data);
-        await showNotification(event, "Project Ingestion", "✅ Ingested into _Brain_Ingest");
+        
+        let successMsg = "✅ Living Doc successfully created.";
+        if (data.adoSuccess) {
+            successMsg = "✅ Living Doc and ADO Project successfully created.";
+        } else {
+            successMsg += " (ADO not configured/failed)";
+        }
+        
+        await showNotification(event, "Project Set Up", successMsg);
     } catch (e: any) {
         console.error('[Commands] Error calling Project Ingestion:', e);
-        await showNotification(event, "Error", `❌ Project Ingestion Failed: ${e.message || e}`);
+        await showNotification(event, "Error", `❌ Project setup failed: ${e.message || e}`);
     } finally {
         event.completed();
     }
@@ -512,22 +646,25 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
         };
         
         const fetchMetadata = async (msgId: string) => {
-            let analysis = null;
+            let result: { analysis: any, jobDescription: string | null } = { analysis: null, jobDescription: null };
             // Try Attachments first
             try {
                 const attRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${msgId}/attachments`, {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
+                handle401Response(attRes);
                 if (attRes.ok) {
                     const attData = await attRes.json();
                     const metaAtt = attData.value?.find((a: any) => a.name === 'nexus-metadata.json');
                     if (metaAtt && metaAtt.contentBytes) {
                         const meta = JSON.parse(base64ToUtf8(metaAtt.contentBytes));
                         const raw = meta['Nexus.JAS.MarketAnalysis'];
+                        const rawJobDesc = meta['Nexus.JAS.JobDescription'];
+                        if (rawJobDesc) result.jobDescription = rawJobDesc;
                         if (raw) {
-                            analysis = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                            result.analysis = typeof raw === 'string' ? JSON.parse(raw) : raw;
                             console.log(`[Commands] Found marketAnalysis in attachment of ${msgId}`);
-                            return analysis;
+                            return result;
                         }
                     }
                 }
@@ -536,25 +673,35 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
             // Try Extended Properties (Legacy)
             try {
                 const marketPropId = `String {00020329-0000-0000-C000-000000000046} Name Nexus.JAS.MarketAnalysis`;
-                const filterQuery = `id eq '${marketPropId}'`;
+                const jobDescId = `String {00020329-0000-0000-C000-000000000046} Name Nexus.JAS.JobDescription`;
+                const filterQuery = `id eq '${marketPropId}' or id eq '${jobDescId}'`;
                 const extRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${msgId}?$expand=singleValueExtendedProperties($filter=${encodeURIComponent(filterQuery)})`, {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
+                handle401Response(extRes);
                 if (extRes.ok) {
                     const extData = await extRes.json();
                     const prop = extData.singleValueExtendedProperties?.find((p: any) => p.id === marketPropId);
+                    const jobProp = extData.singleValueExtendedProperties?.find((p: any) => p.id === jobDescId);
+                    
+                    if (jobProp && jobProp.value) {
+                         result.jobDescription = jobProp.value;
+                    }
+
                     if (prop && prop.value) {
-                        analysis = JSON.parse(prop.value);
+                        result.analysis = JSON.parse(prop.value);
                         console.log(`[Commands] Found marketAnalysis in extended properties of ${msgId}`);
-                        return analysis;
+                        return result;
                     }
                 }
             } catch (e) { console.error('[Commands] Extended properties fetch error:', e); }
             
-            return null;
+            return result.analysis ? result : null;
         };
 
-        marketAnalysis = await fetchMetadata(targetRestId);
+        let metaResult = await fetchMetadata(targetRestId);
+        marketAnalysis = metaResult?.analysis;
+        let jobDescriptionFromMeta = metaResult?.jobDescription || null;
         
         // Fallback: If not found on current item, check if there's a Living Document
         if (!marketAnalysis) {
@@ -573,12 +720,15 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ subject, category: 'MSA: JAS', accessToken: token })
                 });
+                handle401Response(ldRes);
                 if (ldRes.ok) {
                     const ldData = await ldRes.json();
                     if (ldData.status === 'SUCCESS' && ldData.data.id) {
                         targetRestId = ldData.data.id; // Update target ID to the Living Document
                         console.log(`[Commands] Found Living Document (ID: ${targetRestId}). Fetching metadata...`);
-                        marketAnalysis = await fetchMetadata(targetRestId);
+                        metaResult = await fetchMetadata(targetRestId);
+                        marketAnalysis = metaResult?.analysis;
+                        jobDescriptionFromMeta = metaResult?.jobDescription || null;
                     }
                 }
             }
@@ -588,16 +738,19 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
             throw new Error("Market Analysis not found. Please run Phase 1: Forensics first.");
         }
 
-        // Get job description
-        const jobDescription = await new Promise<string>((resolve, reject) => {
-            item.body.getAsync(Office.CoercionType.Text, (result) => {
-                if (result.status === Office.AsyncResultStatus.Succeeded) {
-                    resolve(result.value);
-                } else {
-                    reject(result.error);
-                }
+        // Get job description (Current Item Body fallback)
+        let jobDescription = jobDescriptionFromMeta;
+        if (!jobDescription) {
+            jobDescription = await new Promise<string>((resolve, reject) => {
+                item.body.getAsync(Office.CoercionType.Text, (result) => {
+                    if (result.status === Office.AsyncResultStatus.Succeeded) {
+                        resolve(result.value);
+                    } else {
+                        reject(result.error);
+                    }
+                });
             });
-        });
+        }
 
         console.log('[Commands] Running Spin Doctor via AIFeatureMan...');
         const strategyResult = await AIFeatureMan.getInstance().performSpinDoctor(jobDescription, marketAnalysis);
@@ -620,6 +773,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
             },
             body: JSON.stringify(spinAttachment)
         });
+        handle401Response(spinRes);
         if (!spinRes.ok) {
             const errText = await spinRes.text();
             console.error('[Commands] Failed to save Spin Strategy attachment:', errText);
@@ -632,27 +786,40 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
             if (strategyResult.strategy) {
                 plainText += `--- STRATEGY ---\n`;
                 plainText += `Theme: ${strategyResult.strategy.theme || 'N/A'}\n`;
-                plainText += `Angle: ${strategyResult.strategy.angle || 'N/A'}\n`;
-                if (strategyResult.strategy.objectionHandling) {
-                    plainText += `Objection Handling:\n`;
-                    strategyResult.strategy.objectionHandling.forEach((obj: any) => {
-                        plainText += `  - ${obj.objection}: ${obj.rebuttal}\n`;
+                plainText += `Tone: ${strategyResult.strategy.tone || 'N/A'}\n`;
+                if (strategyResult.strategy.painPoints && strategyResult.strategy.painPoints.length > 0) {
+                    plainText += `Pain Points:\n`;
+                    strategyResult.strategy.painPoints.forEach((p: string) => {
+                        plainText += `  - ${p}\n`;
                     });
+                }
+                if (strategyResult.strategy.keywords && strategyResult.strategy.keywords.length > 0) {
+                    plainText += `Keywords: ${strategyResult.strategy.keywords.join(', ')}\n`;
                 }
                 plainText += `\n`;
             }
 
             if (strategyResult.trajectory) {
                 plainText += `--- TRAJECTORY ---\n`;
+                plainText += `Momentum: ${strategyResult.trajectory.momentum || 'N/A'}\n`;
                 plainText += `${strategyResult.trajectory.narrative || 'N/A'}\n\n`;
+                if (strategyResult.trajectory.evidencePoints && strategyResult.trajectory.evidencePoints.length > 0) {
+                    plainText += `Evidence Points:\n`;
+                    strategyResult.trajectory.evidencePoints.forEach((ep: string) => { plainText += `  - ${ep}\n`; });
+                    plainText += `\n`;
+                }
             }
 
             if (strategyResult.emailStructure) {
                 plainText += `--- EMAIL STRUCTURE ---\n`;
-                plainText += `Subject: ${strategyResult.emailStructure.subjectLine || 'N/A'}\n`;
-                plainText += `Hook: ${strategyResult.emailStructure.hook || 'N/A'}\n`;
+                plainText += `Subject: ${strategyResult.emailStructure.subject || 'N/A'}\n`;
+                plainText += `Salutation: ${strategyResult.emailStructure.salutation || 'N/A'}\n`;
+                plainText += `Hook: ${strategyResult.emailStructure.openingHook || 'N/A'}\n`;
+                plainText += `Bridge: ${strategyResult.emailStructure.narrativeBridge || 'N/A'}\n`;
                 plainText += `Value Prop: ${strategyResult.emailStructure.valueProposition || 'N/A'}\n`;
-                plainText += `Call to Action: ${strategyResult.emailStructure.callToAction || 'N/A'}\n\n`;
+                plainText += `Differentiation: ${strategyResult.emailStructure.differentiation || 'N/A'}\n`;
+                plainText += `Call to Action: ${strategyResult.emailStructure.closingAsk || 'N/A'}\n`;
+                plainText += `Signoff: ${strategyResult.emailStructure.signoff || 'N/A'}\n\n`;
             }
 
             if (strategyResult.oneNoteDrafts && strategyResult.oneNoteDrafts.length > 0) {
@@ -713,6 +880,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
                         },
                         body: JSON.stringify(txtAttachment)
                     });
+                    handle401Response(updateRes);
                     if (!updateRes.ok) console.error('[Commands] Failed to attach txt file via Graph API');
                 } catch (e) {
                     console.error('[Commands] Error attaching txt file:', e);

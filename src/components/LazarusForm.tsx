@@ -5,7 +5,7 @@ import { RoutingService } from '../services/RoutingService';
 import { AIFeatureMan } from '../services/AIFeatureMan';
 
 export default function LazarusForm() {
-    const [activeTab, setActiveTab] = useState<'legacy' | 'plan'>('legacy');
+    const [activeTab, setActiveTab] = useState<'legacy' | 'plan' | 'context'>('legacy');
     const [itemId, setItemId] = useState<string | null>(null);
     const [isProcessing, setIsProcessing] = useState(false);
     
@@ -56,6 +56,17 @@ export default function LazarusForm() {
             if (item) item.body = newBody; // Mock save
         }
     };
+
+    useEffect(() => {
+        const handleAIExecute = (e: any) => {
+            if (e.detail?.pipeline === 'LAZARUS') {
+                if (activeTab !== 'context') setActiveTab('context');
+                setTimeout(() => handleAnalyzeDecay(), 500); // Give tab time to mount
+            }
+        };
+        window.addEventListener('EXECUTE_PIPELINE', handleAIExecute);
+        return () => window.removeEventListener('EXECUTE_PIPELINE', handleAIExecute);
+    }, [legacyCode, activeTab]);
 
     const handleAnalyzeDecay = async () => {
         if (!legacyCode.trim()) return;
@@ -173,9 +184,11 @@ export default function LazarusForm() {
                                     
                                     <div className="bg-white border border-amber-200 rounded-lg p-3 mb-4">
                                         <p className="text-[10px] font-bold text-amber-600 uppercase mb-2">Prompt to Copy</p>
-                                        <div className="text-xs font-mono text-slate-700 bg-slate-50 p-3 rounded border border-slate-200 max-h-40 overflow-y-auto whitespace-pre-wrap">
-                                            {manualPrompt}
-                                        </div>
+                                        <textarea 
+                                            className="w-full text-xs font-mono text-slate-700 bg-slate-50 p-3 rounded border border-slate-200 resize-y min-h-[120px] max-h-64 custom-scrollbar focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                            value={manualPrompt || ''}
+                                            onChange={(e) => setManualPrompt(e.target.value)}
+                                        />
                                         <button 
                                             onClick={() => navigator.clipboard.writeText(manualPrompt)}
                                             className="mt-3 w-full flex items-center justify-center gap-2 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-sm transition-colors"

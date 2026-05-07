@@ -280,7 +280,7 @@ export const Refinery: React.FC<RefineryProps> = ({
                 // 3. LAZARUS LINK
                 const agentStatus = (isSim && !governance.allowLiveAgent) ? "[MOCK] " : "[LIVE AGENT] ";
                 
-                onLog([{ timestamp: new Date().toISOString(), action: 'LAZARUS_LINK', status: 'PENDING', details: `${agentStatus}Forensics Complete. Pinging Copilot...` }]);
+                onLog([{ timestamp: new Date().toISOString(), action: 'LAZARUS_LINK', status: 'PENDING', details: `${agentStatus}Forensics Complete. Pinging GitHub Models...` }]);
                 setCrystallizationLog(prev => [...prev, { role: 'ARCHITECT', message: 'Scanning project repositories to find evidence-based technical alignment.' }]);
                 const currentGoals = await RoutingService.getRelevantGoals();
                 

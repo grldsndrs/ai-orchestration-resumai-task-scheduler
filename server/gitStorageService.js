@@ -414,6 +414,77 @@ export function getFileContent(branchName, filename) {
     }
 }
 
+// List all components (JSON files) on a branch
+export function listComponents(branchName) {
+    try {
+        const output = runGitCmd(`ls-tree -r -z ${branchName}`, { captureOutput: true, allowNonZeroExit: true });
+        if (!output) return [];
+        
+        const files = [];
+        const entries = output.split('\0');
+        for (const entry of entries) {
+            if (!entry) continue;
+            // Format: <mode> <type> <object> <file>
+            const parts = entry.split(/\s+/);
+            if (parts.length >= 4) {
+                const filename = parts.slice(3).join(' ');
+                if (filename.endsWith('.json')) {
+                    const content = getFileContent(branchName, filename);
+                    if (content) {
+                        try {
+                            const parsed = JSON.parse(content);
+                            parsed.id = filename.replace('.json', '');
+                            files.push(parsed);
+                        } catch (e) {
+                            // ignore parse error
+                        }
+                    }
+                }
+            }
+        }
+        return files;
+    } catch (e) {
+        return [];
+    }
+}
+
+// Get non-processed components efficiently without reading all files
+export function getUnprocessedComponents(branchName, existingIdsSet, limit = 5) {
+    try {
+        const output = runGitCmd(`ls-tree -r -z ${branchName}`, { captureOutput: true, allowNonZeroExit: true });
+        if (!output) return [];
+        
+        const files = [];
+        const entries = output.split('\0');
+        for (const entry of entries) {
+            if (!entry) continue;
+            const parts = entry.split(/\s+/);
+            if (parts.length >= 4) {
+                const filename = parts.slice(3).join(' ');
+                if (filename.endsWith('.json')) {
+                    const id = filename.replace('.json', '');
+                    if (!existingIdsSet.has(id)) {
+                        const content = getFileContent(branchName, filename);
+                        if (content) {
+                            try {
+                                const parsed = JSON.parse(content);
+                                parsed.id = id;
+                                files.push(parsed);
+                                if (files.length >= limit) {
+                                    return files;
+                                }
+                            } catch (e) {}
+                        }
+                    }
+                }
+            }
+        }
+        return files;
+    } catch (e) {
+        return [];
+    }
+}
+
 // Initialize on load
 initRepo();
 
@@ -425,5 +496,7 @@ export default {
     storeBinariesBatch,
     getCommitDiff,
     getBranchHead,
-    getBranchCommits
+    getBranchCommits,
+    listComponents,
+    getUnprocessedComponents
 };

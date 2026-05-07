@@ -5,14 +5,14 @@ import Distributor from '../services/Distributor';
 
 interface DelegatedTask {
     id: string;
-    prompt: string;
+    prompt: string | string[];
 }
 
 export default function ManualDelegationPanel() {
     const [tasks, setTasks] = useState<DelegatedTask[]>([]);
     const [activeTask, setActiveTask] = useState<DelegatedTask | null>(null);
     const [manualResponse, setManualResponse] = useState('');
-    const [copied, setCopied] = useState(false);
+    const [copied, setCopied] = useState<string>('');
 
     useEffect(() => {
         const handleDelegated = (e: any) => {
@@ -87,11 +87,10 @@ export default function ManualDelegationPanel() {
         setManualResponse('');
     };
 
-    const handleCopy = () => {
-        if (!activeTask) return;
-        navigator.clipboard.writeText(activeTask.prompt);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+    const handleCopy = (content: string, id: string = 'all') => {
+        navigator.clipboard.writeText(content);
+        setCopied(id);
+        setTimeout(() => setCopied(''), 2000);
     };
 
     if (tasks.length === 0) return null;
@@ -113,22 +112,47 @@ export default function ManualDelegationPanel() {
                 
                 {activeTask && (
                     <div className="p-4 flex flex-col gap-3">
-                        <div className="flex justify-between items-center">
-                            <div className="text-xs text-slate-400 uppercase tracking-wider font-semibold">
-                                Manual Action Required
+                        {Array.isArray(activeTask.prompt) ? (
+                            <div className="flex flex-col gap-3 max-h-64 overflow-y-auto pr-2">
+                                <div className="text-xs text-orange-400 font-medium">This task exceeds context limits and has been split into {activeTask.prompt.length} parts.</div>
+                                {activeTask.prompt.map((p, i) => (
+                                    <div key={i} className="flex flex-col gap-1 border border-slate-700/50 rounded bg-slate-900/50 p-2">
+                                        <div className="flex justify-between items-center bg-slate-800 p-2 rounded-t">
+                                            <span className="text-xs text-slate-300 font-semibold">Part {i + 1} of {activeTask.prompt.length}</span>
+                                            <button
+                                                onClick={() => handleCopy(p, `part-${i}`)}
+                                                className="text-slate-400 hover:text-slate-200 transition-colors flex items-center gap-1 text-xs"
+                                            >
+                                                {copied === `part-${i}` ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3" />}
+                                                {copied === `part-${i}` ? <span className="text-green-400">Copied</span> : <span>Copy</span>}
+                                            </button>
+                                        </div>
+                                        <div className="bg-slate-800 rounded-b p-3 text-sm text-slate-300 font-mono whitespace-pre-wrap">
+                                            {p}
+                                        </div>
+                                    </div>
+                                ))}
                             </div>
-                            <button
-                                onClick={handleCopy}
-                                className="text-slate-400 hover:text-slate-200 transition-colors flex items-center gap-1 text-xs"
-                                title="Copy prompt to clipboard"
-                            >
-                                {copied ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3" />}
-                                {copied ? <span className="text-green-400">Copied</span> : <span>Copy</span>}
-                            </button>
-                        </div>
-                        <div className="bg-slate-800 rounded p-3 text-sm text-slate-300 max-h-40 overflow-y-auto font-mono whitespace-pre-wrap">
-                            {activeTask.prompt}
-                        </div>
+                        ) : (
+                            <>
+                                <div className="flex justify-between items-center">
+                                    <div className="text-xs text-slate-400 uppercase tracking-wider font-semibold">
+                                        Manual Action Required
+                                    </div>
+                                    <button
+                                        onClick={() => handleCopy(activeTask.prompt as string, 'all')}
+                                        className="text-slate-400 hover:text-slate-200 transition-colors flex items-center gap-1 text-xs"
+                                        title="Copy prompt to clipboard"
+                                    >
+                                        {copied === 'all' ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3" />}
+                                        {copied === 'all' ? <span className="text-green-400">Copied</span> : <span>Copy</span>}
+                                    </button>
+                                </div>
+                                <div className="bg-slate-800 rounded p-3 text-sm text-slate-300 max-h-40 overflow-y-auto font-mono whitespace-pre-wrap">
+                                    {activeTask.prompt}
+                                </div>
+                            </>
+                        )}
                         
                         <textarea
                             value={manualResponse}

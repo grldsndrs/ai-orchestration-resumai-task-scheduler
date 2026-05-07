@@ -3,13 +3,7 @@ import * as Dispatcher from './dispatcher.js';
 import { ERAG_INSTRUCTIONS } from './prompts.js';
 import { getModelName, getEmbeddingModelName, MODEL_PHASES } from './modelRegistry.js';
 
-let CopilotClient;
-try {
-    const sdk = await import('@github/copilot-sdk');
-    CopilotClient = sdk.CopilotClient;
-} catch (e) {
-    console.warn("[aiExecutor] @github/copilot-sdk not found. Copilot functionality will be disabled.");
-}
+
 
 function resolvePayload(payload, route) {
     if (payload === undefined || payload === null) {
@@ -88,22 +82,56 @@ function extractJson(text) {
         }
     }
 
-    // 4. Try to fix truncated JSON array
+    // 4. Try to fix truncated JSON (array or object)
     let candidateForFix = text.trim();
-    if (candidateForFix.startsWith('```json')) {
-        candidateForFix = candidateForFix.substring(7).trim();
-    } else if (candidateForFix.startsWith('```')) {
-        candidateForFix = candidateForFix.substring(3).trim();
+    
+    // If the text contains a markdown block that wasn't closed, slice everything after the opening tick
+    const codeBlockStart = candidateForFix.match(/```(?:json)?\s*/);
+    if (codeBlockStart) {
+        const startIdx = codeBlockStart.index + codeBlockStart[0].length;
+        candidateForFix = candidateForFix.substring(startIdx).trim();
+    }
+
+    // Strip markdown formatting if present at the end (just in case)
+    if (candidateForFix.endsWith('```')) {
+        candidateForFix = candidateForFix.substring(0, candidateForFix.length - 3).trim();
     }
     
-    if (candidateForFix.startsWith('[')) {
+    // Now find the starts of the JSON
+    const firstBrace = candidateForFix.indexOf('{');
+    const firstBracket = candidateForFix.indexOf('[');
+    
+    let isArray = false;
+    let isObject = false;
+
+    if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
+        candidateForFix = candidateForFix.substring(firstBracket).trim();
+        isArray = true;
+    } else if (firstBrace !== -1) {
+        candidateForFix = candidateForFix.substring(firstBrace).trim();
+        isObject = true;
+    }
+
+    if (isArray) {
         const fixes = [']', '}]', '"}]', '""}]', '}"]'];
         for (const fix of fixes) {
             try {
                 const fixed = candidateForFix + fix;
                 JSON.parse(fixed);
-                console.warn("[aiExecutor] Successfully recovered truncated JSON by appending:", fix);
+                console.warn("[aiExecutor] Successfully recovered truncated JSON array by appending:", fix);
                 return fixed;
+            } catch (e) {
+                // Fall through
+            }
+        }
+    } else if (isObject) {
+        const fixes = ['}', '"}', '""}'];
+        for (const fix of fixes) {
+            try {
+                const fixed = candidateForFix + fix;
+                JSON.parse(fixed);
+                console.warn("[aiExecutor] Successfully recovered truncated JSON object by appending:", fix);
+                return `[${fixed}]`; // Wrap in array as expected by downstream logic
             } catch (e) {
                 // Fall through
             }
@@ -128,6 +156,7 @@ ${ERAG_INSTRUCTIONS}
 - **Atomic skill**: The smallest meaningful unit of capability that can be evidenced independently.
 - **Group structures**: Resume summaries, job experiences (including dates), or duties. These should be extracted as separate atomic records of type \`group\`.
 - **Learning Materials (Pre-skills)**: Extract notes, tutorials, or study materials as \`pre_skill\` entries. These represent interests and checklists for acquiring future expertise. Gauge the scope and level of assumed capabilities.
+- **External Inspiration / Technique**: If the source text is an external article, social media post (e.g. LinkedIn), or third-party idea that the user wants to employ, extract it as an \`external_citation\` type. Ensure the node explicitly attributes the idea to its source and notes that the user *intends* to use it, rather than claiming it as their own pre-existing work.
 - **File Summary**: Always generate exactly one entry of type \`file_summary\` that summarizes the entire input text and outlines its assumed purpose.
 - **Normalization**: Convert each claim into a canonical short label (e.g., verb + object) and a one-sentence atomic description.
 - **Attributes**: Extract structured attributes when present: proficiency level, years of experience, tools, metrics, context (industry, project), time period, and learning checklists.
@@ -140,7 +169,7 @@ Return a JSON ARRAY of objects strictly matching this schema:
 [
   {
     "id": "A unique, lowercase, kebab-case identifier (e.g., 'design-rest-apis', 'job-senior-dev-google', 'file-summary-book1')",
-    "type": "skill | group | pre_skill | file_summary",
+    "type": "skill | group | pre_skill | file_summary | external_citation",
     "label": "Canonical short label (verb + object), Group Title, or File Name/Topic",
     "aliases": ["Array of alternative names, acronyms, or related terms found in the text"],
     "description": "One-sentence atomic description of the skill, group, pre-skill, or the file's assumed purpose.",
@@ -189,9 +218,14 @@ export async function _executeAiRequest(envelope, agentTools = null) {
 
         // --- BACKEND TRIMMER (History & RAG) ---
         if (envelope.payload) {
-            let maxTokensAllowed = 200000; // Free Tier Cap (250k literal drop-dead, bounded to 200k for safety)
-            if (route === 'C') maxTokensAllowed = 8000;
-            if (route === 'M') maxTokensAllowed = 1000000; // Route M assumed Paid/Unlimited
+            const routeConstraints = Dispatcher.getQuotas().constraints[route];
+            let maxTokensAllowed = routeConstraints?.tpm || 128000;
+            
+            // Safety cap for extremely large routes (A/B) to prevent 413/Network errors on some tiers
+            if (maxTokensAllowed > 200000) maxTokensAllowed = 200000; 
+            
+            // Route M is bypass
+            if (route === 'M') maxTokensAllowed = 1000000; 
 
             let sysTokens = 0;
             if (envelope.config && envelope.config.systemInstruction) {
@@ -328,12 +362,12 @@ ${stackExchangeContext}
 
 Your responsibilities:
 1. Analyze ALL provided GitHub repositories, Azure DevOps (VSO) repositories, and StackExchange answers to identify *atomic examples of demonstrated skills or skill sets*.
-2. INVENT A NEW PROJECT: Use your creative juice to design a simple, useful widget or application that perfectly demonstrates the skills required by the job description.
-3. DEFINE THE PAIN POINT: Explicitly define the real-world pain point that this newly synthesized project/widget is addressing.
-4. Map the atomic skills you found in the user's existing repos/answers to the components of this new widget (e.g., "The data pipeline of this new widget demonstrates the Python skills seen in Repo A").
-5. Incorporate Stack Exchange drills to support building this synthesized project (e.g., early-stage exercises where questions are answered, or later-stage exercises where questions are posed).
-6. Output strictly in JSON format matching the ResurrectionResult schema. Use the invented project's name for 'projectId'. Use 'modernReadme' to describe the widget and its pain point. Detail the skill mapping in 'modernizationStrategy'.
-7. Do not hallucinate past repos or answers, but DO creatively invent the new target project.
+2. SYNTHESIZE AN EXISTING PROJECT: From the provided context, identify a real, existing project the user has already worked on (or pieces of existing projects) that best demonstrates the skills required by the job description. Do NOT invent new projects that don't exist.
+3. DEFINE THE PAIN POINT: Explicitly define the real-world pain point that this existing, documented project addressed.
+4. Map the atomic skills you found in the user's existing repos/answers to the components of this existing project (e.g., "The data pipeline of this project demonstrates the Python skills seen in Repo A").
+5. Incorporate Stack Exchange drills to support the context of this project (e.g., questions asked or answered related to the technology).
+6. Output strictly in JSON format matching the ResurrectionResult schema. Use the existing project's name for 'projectId'. Use 'modernReadme' to describe the project and its pain point. Detail the skill mapping in 'modernizationStrategy'.
+7. STRICT GROUNDING: You must draw EXCLUSIVELY from the RAG context and Lazarus projects. Do not make things up. You can rearrange pieces of the RAG to suit a goal, but everything must be visibly sourced and grounded in existing, committed projects.
 
 USER REQUEST:
 ${finalPrompt}`;
@@ -356,13 +390,33 @@ ${finalPrompt}`;
                     userFriendlyPrompt = `USER REQUEST:\n${finalPrompt}`;
                 }
 
+                // Batching for Route M 10,000 word limit
+                const words = userFriendlyPrompt.split(/\s+/);
+                const MAX_WORDS = 8500; // safe buffer for tokens
+                let finalPromptPayload = userFriendlyPrompt;
+                
+                if (words.length > MAX_WORDS) {
+                    let chunks = [];
+                    for (let i = 0; i < words.length; i += MAX_WORDS) {
+                        chunks.push(words.slice(i, i + MAX_WORDS).join(" "));
+                    }
+                    
+                    finalPromptPayload = chunks.map((chunk, idx) => {
+                        if (idx === chunks.length - 1) {
+                            return `[PART ${idx + 1} OF ${chunks.length} - FINAL]\nHere is the final segment. Please synthesize all parts and provide the final response to the overall request.\n\n${chunk}`;
+                        } else {
+                            return `[PART ${idx + 1} OF ${chunks.length}]\nThis request exceeds context limits and is being provided in parts. Please ACKNOWLEDGE receipt of this part and WAIT for the remaining parts before responding with the final answer.\n\n${chunk}`;
+                        }
+                    });
+                }
+
                 return { 
                     status: 'EXHAUSTED_DELEGATE', 
                     reason: 'ALL_ROUTES_LOCKED',
                     result: { 
                         instruction: 'DELEGATE_TO_CLIENT',
                         type: envelope.type,
-                        prompt: userFriendlyPrompt
+                        prompt: finalPromptPayload
                     }
                 };
             }
@@ -434,9 +488,9 @@ ${finalPrompt}`;
 
                     if (!response.ok) {
                         if (response.status === 429) {
-                            console.warn(`[aiExecutor] Rate limit hit (429). Deferring to Distributor clocking logic.`);
+                            console.warn(`[aiExecutor] 🌐 Cross-Route Tier Jump: Route ${route} (GitHub) Rate limit hit (429). Initiating recovery to alternative tier...`);
                             Dispatcher.reportOutcome(route, false, { status: 429, message: '429 RESOURCE_EXHAUSTED' });
-                            return { status: 'WAIT', reason: 'RATE_LIMIT_429' };
+                            throw new Error(`ERR_RETRY_${route}`);
                         }
                         const errorText = await response.text();
                         
@@ -484,6 +538,9 @@ ${finalPrompt}`;
                     return { status: 'SUCCESS', result: output };
 
                 } catch (e) {
+                    if (e.message && e.message.includes('ERR_RETRY_')) {
+                        throw e;
+                    }
                     // Mandatory Verbosity: Log full exception context instead of summaries
                     console.error(`[aiExecutor] ❌ GitHub Models (Route C) CRITICAL FAILURE:`, e);
                     
@@ -494,11 +551,11 @@ ${finalPrompt}`;
                             result: {
                                 text: JSON.stringify({
                                     projectId: "ERROR_PARTIAL_RECOVERY",
-                                    modernReadme: `### Agent Error\n\nThe Copilot Agent failed to generate a plan.\n\n**Error Details:** ${e.message}`,
+                                    modernReadme: `### Agent Error\n\nThe GitHub Models Agent failed to generate a plan.\n\n**Error Details:** ${e.message}`,
                                     resumeBullets: [],
                                     techStack: [],
                                     modernizationStrategy: "Manual Review Required",
-                                    verificationPlan: ["Check Copilot Subscription", "Verify GITHUB_TOKEN permissions"],
+                                    verificationPlan: ["Check GitHub Models Quota", "Verify GITHUB_TOKEN permissions"],
                                     executionLog: ["Repo Scan: SUCCESS", "Agent Inference: FAILED"],
                                     availableRepositories: rawRepoData,
                                     availableAnswers: rawAnswerData
@@ -610,18 +667,25 @@ ${finalPrompt}`;
                         
                         // Support direct image input for Vision tasks
                         if (envelope.payload.image && envelope.payload.image.data && envelope.payload.image.mimeType) {
-                            contents = [{
-                                parts: [
-                                    { text: finalPrompt },
-                                    {
-                                        inlineData: {
-                                            data: envelope.payload.image.data,
-                                            mimeType: envelope.payload.image.mimeType
-                                        }
-                                    }
-                                ]
-                            }];
+                            contents[0].parts.push({
+                                inlineData: {
+                                    data: envelope.payload.image.data,
+                                    mimeType: envelope.payload.image.mimeType
+                                }
+                            });
                         }
+
+                        if (envelope.payload.attachments && envelope.payload.attachments.length > 0) {
+                            for (const att of envelope.payload.attachments) {
+                                contents[0].parts.push({
+                                    inlineData: {
+                                        data: att.data,
+                                        mimeType: att.mimeType || 'text/plain'
+                                    }
+                                });
+                            }
+                        }
+
                         
                         try {
                             const timeoutMs = 150000; // 2.5 minutes maximum wait (prevents 8+ minute silent hangs)
@@ -678,6 +742,9 @@ ${finalPrompt}`;
             }
 
         } catch (e) {
+            if (e.message && e.message.includes('ERR_RETRY_')) {
+                throw e; // Bubble up to outer executeAiRequest iterative failover
+            }
             // Mandatory Verbosity: Explicitly identify the failing route and provide full exception context
             console.error(`[aiExecutor] ❌ Route ${route} FINAL EXECUTION FAILURE`);
             console.error(`[aiExecutor] Full execution error trace:`, e);
@@ -692,7 +759,7 @@ ${finalPrompt}`;
             
             if (status === 429 || status === 503 || e.message.includes('429') || e.message.includes('503') || e.message.includes('RESOURCE_EXHAUSTED') || e.message.includes('quota')) {
                 Dispatcher.reportOutcome(route, false, e);
-                console.warn(`[aiExecutor] Rate limit hit for route ${route}. Instructing failover...`);
+                console.warn(`[aiExecutor] 🌐 Cross-Route Tier Jump: Route ${route} exhausted. Initiating recovery to secondary affinity tier...`);
                 throw new Error(`ERR_RETRY_${route}`);
             }
             return { status: 'FAIL', reason: e.message };
@@ -742,11 +809,11 @@ export async function executeAiRequest(envelope, agentTools = null) {
             const decision = await _executeAiRequest(cleanEnvelope, agentTools);
             return decision;
         } catch (e) {
-            const msg = e.message || '';
+            const msg = typeof e === 'string' ? e : (e.message || '');
             // If the inner executor threw our specific ERR_RETRY signal
-            if (msg.startsWith('ERR_RETRY_')) {
-                const parts = msg.split('_');
-                const failedRoute = parts.length > 2 ? parts[2] : null;
+            if (msg.includes('ERR_RETRY_')) {
+                const match = msg.match(/ERR_RETRY_([A-Z])/);
+                const failedRoute = match ? match[1] : null;
                 
                 if (failedRoute) {
                     envelope.excludeRoutes.push(failedRoute);

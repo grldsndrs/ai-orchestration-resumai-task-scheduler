@@ -14,7 +14,7 @@ interface JasFormProps {
 }
 
 export default function JasForm({ initialJobDescription, initialMarketAnalysis, initialSpinStrategy, itemId: propItemId, onSave }: JasFormProps = {}) {
-    const [activeTab, setActiveTab] = useState<'input' | 'strategy' | 'artifacts'>('input');
+    const [activeTab, setActiveTab] = useState<'input' | 'strategy' | 'artifacts' | 'context'>('input');
     const [itemId, setItemId] = useState<string | null>(propItemId || null);
     const [isProcessing, setIsProcessing] = useState(false);
     
@@ -96,6 +96,21 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
             if (item) item.body = newBody; // Mock save
         }
     };
+
+    useEffect(() => {
+        const handleAIExecute = (e: any) => {
+            if (e.detail?.pipeline === 'FORENSICS') {
+                if (activeTab !== 'context') setActiveTab('context');
+                setTimeout(() => handleRunForensics(), 500); // Give tab time to mount
+            }
+            if (e.detail?.pipeline === 'STRATEGY') {
+                if (activeTab !== 'strategy') setActiveTab('strategy');
+                setTimeout(() => handleDebateStrategy(), 500);
+            }
+        };
+        window.addEventListener('EXECUTE_PIPELINE', handleAIExecute);
+        return () => window.removeEventListener('EXECUTE_PIPELINE', handleAIExecute);
+    }, [jobDescription, marketAnalysis, activeTab]);
 
     const handleRunForensics = async () => {
         if (!jobDescription.trim()) return;
@@ -278,9 +293,11 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                                     
                                     <div className="bg-white border border-amber-200 rounded-lg p-3 mb-4">
                                         <p className="text-[10px] font-bold text-amber-600 uppercase mb-2">Prompt to Copy</p>
-                                        <div className="text-xs font-mono text-slate-700 bg-slate-50 p-3 rounded border border-slate-200 max-h-40 overflow-y-auto whitespace-pre-wrap">
-                                            {manualPrompt}
-                                        </div>
+                                        <textarea 
+                                            className="w-full text-xs font-mono text-slate-700 bg-slate-50 p-3 rounded border border-slate-200 resize-y min-h-[120px] max-h-64 custom-scrollbar focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                            value={manualPrompt || ''}
+                                            onChange={(e) => setManualPrompt(e.target.value)}
+                                        />
                                         <button 
                                             onClick={() => navigator.clipboard.writeText(manualPrompt)}
                                             className="mt-3 w-full flex items-center justify-center gap-2 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-sm transition-colors"
@@ -369,9 +386,11 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                                 <div className="space-y-4">
                                     <div>
                                         <p className="text-[10px] font-bold text-indigo-300 uppercase mb-1">Recommended Prompt for "Draft with Copilot"</p>
-                                        <div className="bg-indigo-950 p-3 rounded border border-indigo-800 text-xs font-mono break-words leading-relaxed">
-                                            {marketAnalysis.copilotBrief.prompt || <span className="italic text-indigo-400">No prompt available.</span>}
-                                        </div>
+                                        <textarea
+                                            value={marketAnalysis.copilotBrief.prompt || ''}
+                                            onChange={(e) => setMarketAnalysis((prev: any) => prev ? { ...prev, copilotBrief: { ...prev.copilotBrief, prompt: e.target.value } } : prev)}
+                                            className="w-full bg-indigo-950 p-3 rounded border border-indigo-800 text-xs font-mono break-words leading-relaxed resize-y min-h-[80px] custom-scrollbar focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                        />
                                         <div className="flex gap-2 mt-2">
                                             <button 
                                                 onClick={() => {
@@ -534,9 +553,11 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                                 <div className="space-y-4">
                                     <div>
                                         <p className="text-[10px] font-bold text-indigo-300 uppercase mb-1">Final Prompt for "Draft with Copilot"</p>
-                                        <div className="bg-indigo-950 p-3 rounded border border-indigo-800 text-xs font-mono break-words leading-relaxed">
-                                            {spinStrategy.copilotBrief.prompt}
-                                        </div>
+                                        <textarea
+                                            value={spinStrategy.copilotBrief.prompt || ''}
+                                            onChange={(e) => setSpinStrategy((prev: any) => prev ? { ...prev, copilotBrief: { ...prev.copilotBrief, prompt: e.target.value } } : prev)}
+                                            className="w-full bg-indigo-950 p-3 rounded border border-indigo-800 text-xs font-mono break-words leading-relaxed resize-y min-h-[80px] custom-scrollbar focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                        />
                                         <div className="flex gap-2 mt-2">
                                             <button 
                                                 onClick={() => navigator.clipboard.writeText(spinStrategy.copilotBrief.prompt)}

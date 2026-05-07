@@ -13,6 +13,8 @@ import {
     SLOT_DURATION_MINUTES 
 } from './constants';
 
+import { getAccessToken as globalGetAccessToken } from '../commands/commands';
+
 export const toUtcDateString = (date: Date): string => {
     return date.toISOString().split('T')[0];
 };
@@ -116,16 +118,33 @@ export class MsaGraphClient implements IBusRepository {
   }
 
   public async getAccessToken(): Promise<string> {
-    if (this.fallbackToken) {
-        return this.fallbackToken;
+    try {
+        const forceDialog = localStorage.getItem('force_dialog_auth');
+        if (forceDialog === 'true') {
+            console.warn("[Core] force_dialog_auth flag is set. Bypassing cached tokens.");
+            return await globalGetAccessToken();
+        }
+    } catch (e) {}
+
+    if (this.fallbackToken && this.fallbackToken !== 'null' && this.fallbackToken !== 'undefined') {
+        if (this.fallbackToken.startsWith('Ew')) {
+             this.fallbackToken = undefined;
+        } else {
+             return this.fallbackToken;
+        }
     }
     
     try {
         if (typeof Office !== 'undefined' && Office.context && Office.context.roamingSettings) {
             const roamingToken = Office.context.roamingSettings.get('nexus_microsoft_token');
-            if (roamingToken) {
-                this.fallbackToken = roamingToken as string;
-                return this.fallbackToken;
+            if (roamingToken && roamingToken !== 'null' && roamingToken !== 'undefined') {
+                if (typeof roamingToken === 'string' && roamingToken.startsWith('Ew')) {
+                     Office.context.roamingSettings.remove('nexus_microsoft_token');
+                     Office.context.roamingSettings.saveAsync();
+                } else {
+                     this.fallbackToken = roamingToken as string;
+                     return this.fallbackToken;
+                }
             }
         }
     } catch (e) {
@@ -134,34 +153,21 @@ export class MsaGraphClient implements IBusRepository {
     
     try {
         const storedToken = localStorage.getItem('msa_fallback_token') || localStorage.getItem('nexus_microsoft_token') || localStorage.getItem('msa_microsoft_token');
-        if (storedToken) {
-            this.fallbackToken = storedToken;
-            return storedToken;
+        if (storedToken && storedToken !== 'null' && storedToken !== 'undefined') {
+            if (storedToken.startsWith('Ew')) {
+                 localStorage.removeItem('msa_fallback_token');
+                 localStorage.removeItem('nexus_microsoft_token');
+                 localStorage.removeItem('msa_microsoft_token');
+            } else {
+                 this.fallbackToken = storedToken;
+                 return storedToken;
+            }
         }
     } catch (e) {
         // ignore
     }
-    // If running inside Office, try to get a real token
-    if (typeof (window as any).Office !== 'undefined' && (window as any).Office.context) {
-        const office = (window as any).Office;
-        if (office.context.requirements && !office.context.requirements.isSetSupported('IdentityAPI', '1.3')) {
-            console.warn("IdentityAPI 1.3 is not supported in this environment.");
-            throw new Error("IdentityAPI 1.3 not supported. Fallback token required.");
-        }
-        if (office.auth && typeof office.auth.getAccessToken === 'function') {
-            try {
-                return await office.auth.getAccessToken({ allowSignInPrompt: false, allowConsentPrompt: false, forMSGraphAccess: true });
-            } catch (e) {
-                console.warn("Failed to get Office access token", e);
-                throw e; // Throw so caller knows auth failed
-            }
-        } else {
-            console.warn("Office.auth is not available in this environment.");
-            throw new Error("Office.auth not available. Fallback token required.");
-        }
-    }
-    // Fallback for standalone browser / dev mode
-    return "mock_token";
+    
+    return await globalGetAccessToken();
   }
 
   public async getBusForDate(dateStr: string): Promise<BusState> {

@@ -10,8 +10,9 @@ export default function RagIngestionForm() {
     const [activeModal, setActiveModal] = useState<'github' | 'stackexchange' | 'ado' | 'kaggle' | null>(null);
     const [isProcessing, setIsProcessing] = useState(false);
     const [itemId, setItemId] = useState<string | null>(null);
-    const [repoName, setRepoName] = useState('user/repo');
-    const [projectName, setProjectName] = useState('project');
+    const [repoName, setRepoName] = useState('');
+    const [projectName, setProjectName] = useState('');
+    const [seUserId, setSeUserId] = useState('');
 
     // Simulate loading an existing RAG form or creating a new one
     useEffect(() => {
@@ -66,23 +67,39 @@ export default function RagIngestionForm() {
     };
 
     const handleConnectorSync = async (source: string, details: string, payload?: any) => {
-        setIsProcessing(true);
-        setActiveModal(null);
         
         try {
             let endpoint = '';
             let body = null;
 
             if (source === 'GitHub') {
+                const repo = payload?.repoName?.trim();
+                if (!repo) {
+                    alert("Please enter a specified owner/repo for GitHub.");
+                    return;
+                }
                 endpoint = '/api/github/sync';
-                body = JSON.stringify({ repoName: payload?.repoName || 'user/repo' });
+                body = JSON.stringify({ repoName: repo });
             } else if (source === 'ADO') {
+                const proj = payload?.projectName?.trim();
+                if (!proj) {
+                    alert("Please enter a specified ADO project name.");
+                    return;
+                }
                 endpoint = '/api/ado/sync';
-                body = JSON.stringify({ projectName: payload?.projectName || 'project' });
+                body = JSON.stringify({ projectName: proj });
             } else if (source === 'Stack Exchange') {
-                endpoint = '/api/stackexchange/ingest';
-                body = JSON.stringify({ userId: 'me' }); // Assuming 'me' or prompt for ID
+                const seId = payload?.seUserId?.trim();
+                if (!seId) {
+                    alert("Please enter your numeric Stack Exchange User ID.");
+                    return;
+                }
+                endpoint = '/api/stackexchange/sync';
+                body = JSON.stringify({ userId: seId }); 
             }
+
+            setIsProcessing(true);
+            setActiveModal(null);
 
             if (endpoint) {
                 const response = await fetch(endpoint, {
@@ -300,11 +317,18 @@ export default function RagIngestionForm() {
                                 {activeModal === 'stackexchange' && (
                                     <div className="space-y-4">
                                         <p className="text-sm text-slate-600">This will fetch your accepted answers, questions, and comments. It will also pull the parent threads and community responses to preserve deep context.</p>
+                                        <input 
+                                            type="text" 
+                                            value={seUserId} 
+                                            onChange={(e) => setSeUserId(e.target.value)} 
+                                            placeholder="Numeric SE User ID (e.g. 4642684)"
+                                            className="w-full p-2 border border-slate-300 rounded-md text-sm" 
+                                        />
                                         <div className="bg-orange-50 border border-orange-100 rounded-md p-3">
                                             <p className="text-xs text-orange-800 font-medium">Deep Context Extraction Enabled</p>
                                         </div>
                                         <button 
-                                            onClick={() => handleConnectorSync('Stack Exchange', '12 new interactions (3 answers, 9 comments + thread context)')}
+                                            onClick={() => handleConnectorSync('Stack Exchange', 'Stack Exchange Sync', { seUserId })}
                                             className="w-full py-2 bg-orange-500 hover:bg-orange-600 text-white rounded-md font-medium transition-colors"
                                         >
                                             Sync to Brain

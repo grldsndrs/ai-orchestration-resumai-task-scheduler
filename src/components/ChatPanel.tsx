@@ -143,9 +143,20 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulat
             [AGENT ROSTER]:
             1. THE STRATEGIST (Gemini Pro): ${AGENT_ALIASES_CONFIG.STRATEGIST}
             2. THE ANALYST (Gemini Flash): ${AGENT_ALIASES_CONFIG.ANALYST}
-            3. THE ARCHITECT (Copilot): ${AGENT_ALIASES_CONFIG.ARCHITECT}
+            3. THE ARCHITECT (GitHub Models): ${AGENT_ALIASES_CONFIG.ARCHITECT}
             4. THE CLERK (Local): ${AGENT_ALIASES_CONFIG.CLERK}
             
+            [PROTOCOL: EXECUTING SYSTEM PIPELINES]:
+            If the user explicitly asks you to run "Forensics", "Debate Strategy", or "Lazarus Evaluation", generate a JSON block formatted exactly like this:
+            \`\`\`json
+            {
+              "action": "EXECUTE_PIPELINE",
+              "pipeline": "LAZARUS"
+            }
+            \`\`\`
+            (Valid pipelines are "LAZARUS", "FORENSICS", or "STRATEGY").
+            The interface will intercept this and trigger the appropriate pipeline action natively.
+
             [PROTOCOL: OUTLOOK COPILOT HANDOFF & TASK DELEGATION]:
             If the user asks you to forward a task list or delegate to a persona (like the Clerk, Analyst, Architect, or Strategist), you CAN create a task document directly in their respective Nexus folder.
             
@@ -197,6 +208,15 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulat
         setIsProcessing(true);
 
         try {
+            // Pre-warm authentication cache using the initial user gesture context.
+            // If legacy MSA SSO (Ew) requires a fallback dialog, it MUST trigger now before async API calls timeout the UI gesture threshold.
+            try {
+                const { getAccessToken } = await import('../commands/commands');
+                await getAccessToken();
+            } catch (e) {
+                console.warn("[ChatPanel] Pre-fetching auth token failed.", e);
+            }
+
             // Format history for the API
             const history = messages.map(m => ({
                 role: m.role,
@@ -270,45 +290,112 @@ ${fallbackPrompt}
             } else {
                 responseText = decision.text || decision.result?.text || '';
                 
-                // Intercept DELEGATE_TASK action by globally finding JSON blocks
-                const delegateRegex = /```json\s*(\{[\s\S]*?"action":\s*"DELEGATE_TASK"[\s\S]*?\})\s*```/g;
-                const matches = Array.from(responseText.matchAll(delegateRegex));
+                // Intercept JSON blocks with actions
+                const jsonRegex = /```json\s*(\{[\s\S]*?"action":\s*"[^"]+"[\s\S]*?\})\s*```/g;
+                const matches = Array.from(responseText.matchAll(jsonRegex));
                 
+                const delegateMatches: any[] = [];
+
                 if (matches.length > 0) {
                     // Extract the text without the ugly raw JSON block for public viewing
-                    responseText = responseText.replace(delegateRegex, '').trim();
+                    responseText = responseText.replace(jsonRegex, '').trim();
 
-                    const token = localStorage.getItem('msa_microsoft_token');
-                    if (token && token !== 'MOCK_TOKEN_DEV_ONLY') {
-                        matches.forEach(match => {
+                    for (const match of matches) {
+                        try {
+                            const payload = JSON.parse(match[1]);
+                            if (payload.action === 'EXECUTE_PIPELINE' && payload.pipeline) {
+                                window.dispatchEvent(new CustomEvent('EXECUTE_PIPELINE', { detail: { pipeline: payload.pipeline } }));
+                                responseText += `\n\n*([SYSTEM] Routing to Pipeline: ${payload.pipeline})*`;
+                            } else if (payload.action === 'DELEGATE_TASK') {
+                                delegateMatches.push(match);
+                            }
+                        } catch (e) {
+                            console.error("Failed to parse action JSON", e);
+                        }
+                    }
+                }
+
+                if (delegateMatches.length > 0) {
+                    let finalToken = '';
+                    try {
+                        const { getAccessToken } = await import('../commands/commands');
+                        finalToken = await getAccessToken();
+                    } catch (e) {
+                        console.error("Failed to import or get token from commands:", e);
+                        // Fallback logic
+                        const token = localStorage.getItem('msa_fallback_token') || localStorage.getItem('nexus_microsoft_token') || localStorage.getItem('msa_microsoft_token');
+                        finalToken = token || '';
+                        if (!finalToken) {
+                            try {
+                                if (typeof Office !== 'undefined' && Office.context && Office.context.roamingSettings) {
+                                    finalToken = Office.context.roamingSettings.get('nexus_microsoft_token') as string;
+                                }
+                            } catch (e) {}
+                        }
+                    }
+
+                    if (finalToken) {
+                        let authFailed = false;
+                        
+                        // Execute delegations sequentially to prevent 401 race conditions
+                        for (const match of delegateMatches) {
+                            if (authFailed) {
+                                responseText += `\n\n*([ABORTED] Task delegation skipped due to previous authentication failure.)*`;
+                                continue;
+                            }
+                            
                             try {
                                 const delegateData = JSON.parse(match[1]);
-                                fetch('/api/tasks/delegate', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({
-                                        accessToken: token,
-                                        persona: delegateData.persona,
-                                        subject: delegateData.subject,
-                                        body: delegateData.body
-                                    })
-                                }).then(res => res.json()).then(data => {
+                                try {
+                                    const res = await fetch('/api/tasks/delegate', {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({
+                                            accessToken: finalToken,
+                                            persona: delegateData.persona,
+                                            subject: delegateData.subject,
+                                            body: delegateData.body
+                                        })
+                                    });
+                                    
+                                    if (res.status === 401) {
+                                        console.warn("[ChatPanel] Auth token 401 rejection during delegation. Clearing caches and forcing dialog auth.");
+                                        localStorage.removeItem('msa_fallback_token');
+                                        localStorage.removeItem('nexus_microsoft_token');
+                                        localStorage.removeItem('msa_microsoft_token');
+                                        localStorage.setItem('force_dialog_auth', 'true');
+                                        try {
+                                            if (typeof Office !== 'undefined' && Office.context && Office.context.roamingSettings) {
+                                                Office.context.roamingSettings.remove('nexus_microsoft_token');
+                                                Office.context.roamingSettings.saveAsync();
+                                            }
+                                        } catch (e) {}
+                                        authFailed = true;
+                                        responseText += `\n\n*([FAILED] Delegation to ${delegateData.persona} rejected. Authentication expired. Please authorize Add-in.)*`;
+                                        continue;
+                                    }
+                                    
+                                    const data = await res.json();
                                     if (data.success) {
                                         console.log(`[ChatPanel] Task delegated successfully to ${delegateData.persona}`);
+                                        responseText += `\n\n*✓ [SUCCESS] Delegated Task to ${delegateData.persona}*`;
                                     } else {
-                                        console.error(`[ChatPanel] Failed to delegate task:`, data.error);
+                                        console.error(`[ChatPanel] Failed to delegate task to ${delegateData.persona}:`, data.error);
+                                        responseText += `\n\n*([FAILED] Could not delegate to ${delegateData.persona}: ${data.error || 'Server error'})*`;
                                     }
-                                }).catch(err => console.error(`[ChatPanel] Error delegating task:`, err));
+                                } catch (fetchErr) {
+                                    console.error("Network error during delegation:", fetchErr);
+                                    responseText += `\n\n*([ERROR] Network failure delegating to ${delegateData.persona})*`;
+                                }
                                 
-                                responseText += `\n\n*✓ Action Executed: Delegated Task to ${delegateData.persona}*`;
                             } catch (err) {
                                 console.error("Failed to parse delegate action", err);
                                 responseText += `\n\n*Action Failed: Could not parse delegation JSON block.*`;
                             }
-                        });
+                        }
                     } else {
                         // Suppress repetitive errors and just give a clean warning once if needed
-                        responseText += `\n\n*(Task delegation skipped: Microsoft authentication token not found. Please authenticate first via Settings.)*`;
+                        responseText += `\n\n*(Task delegation skipped: Microsoft authentication token not found. Please click 'Authorize Add-in (SSO)' in the Home Hub.)*`;
                     }
                 }
             }

@@ -83,10 +83,12 @@ export default function NexusModule() {
                     <button 
                         onClick={async () => {
                             try {
+                                const { getAccessToken } = await import('../commands/commands');
+                                const accessToken = await getAccessToken();
                                 const res = await fetch('/api/worker/trigger', {
                                     method: 'POST',
                                     headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ accessToken: 'MOCK_TOKEN' })
+                                    body: JSON.stringify({ accessToken })
                                 });
                                 if (res.ok) {
                                     alert('Sync triggered successfully via queue.');

@@ -6,7 +6,7 @@
 
   <!-- RUNIT IDENTITY: Distinct UUID to prevent collision with dev templates -->
   <Id>8335fe11-80f8-4371-836e-4b1162b4093b</Id>
-  <Version>13.7.41</Version>
+  <Version>13.7.43</Version>
   <ProviderName>MSA Corp</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
   <DisplayName DefaultValue="MSA Control Plane (PROD)" />
@@ -18,8 +18,9 @@
 
   <AppDomains>
     <AppDomain>https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net</AppDomain>
-    <AppDomain>https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net</AppDomain>
     <AppDomain>https://login.microsoftonline.com</AppDomain>
+    <AppDomain>https://login.live.com</AppDomain>
+    <AppDomain>https://login.windows.net</AppDomain>
   </AppDomains>
 
   <Hosts>
@@ -36,28 +37,28 @@
     <!-- READ MODE: Viewing received emails -->
     <Form xsi:type="ItemRead">
       <DesktopSettings>
-        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.43&amp;outlook=true" />
         <RequestedHeight>450</RequestedHeight>
       </DesktopSettings>
       <TabletSettings>
-        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true" />
         <RequestedHeight>450</RequestedHeight>
       </TabletSettings>
       <PhoneSettings>
-        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true" />
       </PhoneSettings>
     </Form>
     
     <!-- EDIT MODE: Composing/Drafting emails -->
     <Form xsi:type="ItemEdit">
       <DesktopSettings>
-        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true" />
       </DesktopSettings>
       <TabletSettings>
-        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true" />
       </TabletSettings>
       <PhoneSettings>
-        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
+        <SourceLocation DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true" />
       </PhoneSettings>
     </Form>
   </FormSettings>
@@ -98,9 +99,9 @@
         <bt:Image id="icon80" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-80.png" />
       </bt:Images>
       <bt:Urls>
-        <bt:Url id="funcUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/commands.html?v=13.7.34&amp;outlook=true" />
-        <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true" />
-        <bt:Url id="surveyAssistantUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.34&amp;outlook=true&amp;tab=command" />
+        <bt:Url id="funcUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/commands.html?v=13.7.42&amp;outlook=true" />
+        <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true" />
+        <bt:Url id="surveyAssistantUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true&amp;tab=command" />
       </bt:Urls>
       <bt:ShortStrings>
         <bt:String id="customTabLabel" DefaultValue="MSA Custom Tab" />
@@ -116,6 +117,9 @@
         <bt:String id="jasGroupLabel" DefaultValue="JAS Workflow" />
         <bt:String id="btnRunForensicsLabel" DefaultValue="Run Forensics" />
         <bt:String id="btnDebateStrategyLabel" DefaultValue="Debate Strategy" />
+        <bt:String id="btnGenerateDrillsLabel" DefaultValue="Generate Drills" />
+        <bt:String id="btnCommitToADOLabel" DefaultValue="Commit to ADO" />
+        <bt:String id="btnSurveyAssistantLabel" DefaultValue="Survey Assistant" />
         <bt:String id="lazarusGroupLabel" DefaultValue="Lazarus Workflow" />
         <bt:String id="btnModernizeCodeLabel" DefaultValue="Modernize Code" />
       </bt:ShortStrings>
@@ -131,6 +135,9 @@
         <bt:String id="btnIngestProjectDesc" DefaultValue="Ingest project into living document." />
         <bt:String id="btnRunForensicsDesc" DefaultValue="Run market forensics on JD." />
         <bt:String id="btnDebateStrategyDesc" DefaultValue="Debate spin strategy." />
+        <bt:String id="btnGenerateDrillsDesc" DefaultValue="Generate interview drills." />
+        <bt:String id="btnCommitToADODesc" DefaultValue="Commit to Azure DevOps." />
+        <bt:String id="btnSurveyAssistantDesc" DefaultValue="Launch the JAS Survey Assistant workspace." />
         <bt:String id="btnModernizeCodeDesc" DefaultValue="Modernize legacy code." />
       </bt:LongStrings>
     </Resources>
@@ -394,8 +401,8 @@
           <bt:Image id="icon80" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/assets/icon-80.png" />
         </bt:Images>
         <bt:Urls>
-          <bt:Url id="funcUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/commands.html?v=13.7.33&amp;outlook=true" />
-          <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.33&amp;outlook=true" />
+          <bt:Url id="funcUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/commands.html?v=13.7.42&amp;outlook=true" />
+          <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true" />
         </bt:Urls>
         <bt:ShortStrings>
           <bt:String id="customTabLabel" DefaultValue="MSA Custom Tab" />

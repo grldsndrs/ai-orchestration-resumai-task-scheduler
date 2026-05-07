@@ -108,7 +108,7 @@ export interface ExtendedProperties {
     'Nexus.Focus.LinkedTasks'?: string;
 }
 
-export interface CopilotAgentConfig {
+export interface AgentRuntimeConfig {
     enabled: boolean;
     mode: 'CLI_SERVER' | 'REMOTE_NODE' | 'MANAGED_PROCESS';
     port: number;
@@ -358,10 +358,10 @@ export interface ResurrectionResult {
             description: string;
         }>;
     };
-    verificationPlan?: string[]; // Copilot-generated checklist
+    verificationPlan?: string[]; // Agent-generated checklist
     autoExecuted?: boolean;
     executionLog?: string[];
-    availableRepositories?: string[]; // NEW: List of repos scanned by Copilot
+    availableRepositories?: string[]; // NEW: List of repos scanned by GitHub Models
     availableAnswers?: string[]; // NEW: List of StackExchange answers scanned
 }
 

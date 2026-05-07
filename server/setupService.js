@@ -61,6 +61,7 @@ export class SetupService {
             await this.ensureMailFolder(accessToken, 'Clerk', nexusId);
             await this.ensureMailFolder(accessToken, 'Strategist', nexusId);
             await this.ensureMailFolder(accessToken, 'Completed', nexusId);
+            await this.ensureMailFolder(accessToken, 'Quarantine', nexusId);
 
             // 2.5 Create System Folders
             await this.ensureMailFolder(accessToken, '_JAS_Pipeline');
@@ -75,7 +76,10 @@ export class SetupService {
             const personas = ['Analyst', 'Architect', 'Clerk', 'Strategist'];
             for (const persona of personas) {
                 const folderId = await this.ensureMailFolder(accessToken, persona, nexusId);
-                await this.ensureInboxRule(accessToken, `Nexus: Route to ${persona}`, `[${persona}]`, folderId);
+                // Rule 1: Subject based routing
+                await this.ensureInboxRule(accessToken, `Nexus: Route to ${persona} (Subject)`, { subjectContains: [`[${persona}]`] }, folderId);
+                // Rule 2: Alias based routing (e.g. nexus.clerk@<domain>)
+                await this.ensureInboxRule(accessToken, `Nexus: Route to ${persona} (Email)`, { recipientContains: [`nexus.${persona.toLowerCase()}`] }, folderId);
             }
 
             // Update delta-state.json
@@ -253,7 +257,7 @@ export class SetupService {
         }
     }
 
-    static async ensureInboxRule(accessToken, displayName, subjectTag, targetFolderId) {
+    static async ensureInboxRule(accessToken, displayName, conditions, targetFolderId) {
         try {
             // Check if exists
             const getRes = await fetch('https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messageRules', {
@@ -268,14 +272,6 @@ export class SetupService {
                 }
             }
 
-            // Create Rule: Both sender (me) and tag
-            // Note: We use the user's own email for the sender condition to prevent external spoofing
-            const meRes = await fetch('https://graph.microsoft.com/v1.0/me', {
-                headers: { 'Authorization': `Bearer ${accessToken}` }
-            });
-            const me = await meRes.json();
-            const myEmail = me.mail || me.userPrincipalName;
-
             const postRes = await fetch('https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messageRules', {
                 method: 'POST',
                 headers: {
@@ -286,9 +282,7 @@ export class SetupService {
                     displayName,
                     sequence: 1,
                     isEnabled: true,
-                    conditions: {
-                        subjectContains: [subjectTag]
-                    },
+                    conditions: conditions,
                     actions: {
                         moveToFolder: targetFolderId,
                         stopProcessingRules: true
@@ -297,7 +291,7 @@ export class SetupService {
             });
 
             if (postRes.ok) {
-                console.log(`[SetupService] Created inbox rule '${displayName}' for tag ${subjectTag}.`);
+                console.log(`[SetupService] Created inbox rule '${displayName}'.`);
                 const data = await postRes.json();
                 return data.id;
             } else {

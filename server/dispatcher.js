@@ -66,6 +66,34 @@ export function updateQuotas(newConstraints) {
     return { status: 'UPDATED', constraints: STATE.constraints };
 }
 
+/**
+ * Reverse calculates the optimal number of RAG chunks to return based on the target route's context window.
+ * Formula: ((ContextWindow - Overhead - MessageHistory) / AverageTokensPerChunk)
+ * @param {number} estimatedPromptTokens Tokens from prompt and history
+ * @param {string} routeId target route
+ */
+export function reverseCalculateTopK(estimatedPromptTokens, routeId) {
+    const limits = STATE.constraints[routeId] || DEFAULT_CONSTRAINTS[routeId];
+    // Use a safety floor for context window to ensure we don't return 0
+    const contextWindow = limits.tpm || 128000;
+    
+    // Reserve tokens for output and system instructions
+    const tokenBuffer = 4000; 
+    const remainingBudget = Math.max(0, contextWindow - estimatedPromptTokens - tokenBuffer);
+    
+    // Average chunk is 1500 chars which is roughly 400-500 tokens
+    const tokensPerChunk = 500;
+    
+    let optimalK = Math.floor(remainingBudget / tokensPerChunk);
+    
+    // Safety caps: We never want 0, and we don't want more than 60 in a single payload for network/serialization safety
+    if (optimalK > 60) optimalK = 60;
+    if (optimalK < 5) optimalK = 5;
+    
+    console.log(`[Dispatcher] 🧠 Reverse Calculation: Route ${routeId} (Window: ${contextWindow}) -> Suggested topK: ${optimalK} (Budget: ${remainingBudget})`);
+    return optimalK;
+}
+
 // === REGISTERS (System State) ===
 let STATE = {
     constraints: DEFAULT_CONSTRAINTS,
@@ -569,10 +597,16 @@ export function dispatch(envelope) {
     
     if (type === 'CHAT' || type === 'SURVEY') {
         affinity = ['E', 'B', 'C', 'D', 'A', 'M'];
-    } else if (type === 'CODE' || type === 'RESURRECT_PROJECT' || type === 'TRIAGE') {
-        affinity = ['C', 'A', 'B', 'D', 'M']; // Fallback to A or B if Copilot is hit
+    } else if (type === 'CODE' || type === 'RESURRECT_PROJECT' || type === 'TRIAGE' || type === 'C') {
+        affinity = ['C', 'A', 'B', 'D', 'M']; // High-fidelity routes
     } else if (type === 'EMBEDDING') {
-        affinity = ['B', 'A']; // Standardized on gemini-embedding-2-preview (Google only)
+        affinity = ['B', 'A']; 
+    } else if (type === 'A') {
+        affinity = ['A', 'C', 'B', 'D', 'M'];
+    } else if (type === 'B') {
+        affinity = ['B', 'D', 'C', 'A', 'M'];
+    } else if (type === 'D') {
+        affinity = ['D', 'B', 'C', 'A', 'M'];
     } else if (isThinking) {
         affinity = ['A', 'B', 'C', 'D', 'M'];
     } else if (type === 'DEEP_REASONING') {
@@ -640,11 +674,12 @@ export function dispatch(envelope) {
              continue;
         }
 
-        // D. Token Minute Limits (TPM Pre-flight check)
+    // D. Token Minute Limits (TPM Pre-flight check)
         if (estimatedTokens > 0) {
             // We removed the hard skip for Route C so aiExecutor can chunk it
-
-            const tokenCap = STATE.constraints[route].tpm || 100000; // Fallback to 100k if undefined
+            const routeConstraints = STATE.constraints[route] || DEFAULT_CONSTRAINTS[route];
+            // Ensure we check DEFAULT_CONSTRAINTS as well in case disk state is old
+            const tokenCap = routeConstraints.tpm || DEFAULT_CONSTRAINTS[route]?.tpm || 100000; 
             const currentTpm = STATE.tpm ? (STATE.tpm[route] || 0) : 0;
             if (currentTpm + estimatedTokens > tokenCap) {
                 console.warn(`[Dispatcher] 🛑 Route ${route} TPM Limit Pre-Empted. Burning ${estimatedTokens} would exceed ${tokenCap}. Curr: ${currentTpm}`);

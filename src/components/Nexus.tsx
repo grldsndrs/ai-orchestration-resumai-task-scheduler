@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Settings, ToggleLeft, ToggleRight, Bot, CloudRain, Wallet, Database, Brain, Activity, RefreshCw, ShieldAlert, Radio, HelpCircle, CheckCircle2, Trash2, CheckSquare, Square, HardDrive, GitBranch, Globe, Clock, Zap, BarChart3, Wifi, Server, AlertTriangle } from 'lucide-react';
 import { RoutingService } from '../services/RoutingService';
-import { CopilotAgentConfig, QuotaConfig, SimulationConfig } from '../engine/types';
+import { AgentRuntimeConfig, QuotaConfig, SimulationConfig } from '../engine/types';
 import Distributor from '../services/Distributor';
 
 interface NexusProps {
@@ -13,13 +13,13 @@ const Nexus: React.FC<NexusProps> = ({ onNavigate }) => {
     const [connectionStatus, setConnectionStatus] = useState<'IDLE' | 'CONNECTED' | 'FAILED'>('IDLE');
     
     // Config State
-    const [agentConfig, setAgentConfig] = useState<CopilotAgentConfig>(RoutingService.getAgentConfig());
+    const [agentConfig, setAgentConfig] = useState<AgentRuntimeConfig>(RoutingService.getAgentConfig());
     const [simConfig, setSimConfig] = useState<SimulationConfig>(RoutingService.getSimConfig());
     const [quotaConfig, setQuotaConfig] = useState<QuotaConfig>(RoutingService.getQuotaConfig());
 
     const [siblingStatus, setSiblingStatus] = useState<'DETECTED' | 'SEARCHING' | 'FAILED'>('SEARCHING');
     const [siblingError, setSiblingError] = useState<string | null>(null);
-    const [copilotMode, setCopilotMode] = useState<string>('UNKNOWN');
+    const [agentMode, setAgentMode] = useState<string>('UNKNOWN');
     const [isSessionReset, setIsSessionReset] = useState(false);
     
     // Server Health State
@@ -75,7 +75,7 @@ const Nexus: React.FC<NexusProps> = ({ onNavigate }) => {
             if (!agentConfig.enabled) {
                 setSiblingStatus('SEARCHING');
                 setSiblingError(null);
-                setCopilotMode('DISABLED');
+                setAgentMode('DISABLED');
                 return;
             }
 
@@ -90,7 +90,7 @@ const Nexus: React.FC<NexusProps> = ({ onNavigate }) => {
                 
                 if (healthRes.ok) {
                     const healthData = await healthRes.json();
-                    setCopilotMode(healthData.copilotMode || 'MANAGED_PROCESS');
+                    setAgentMode(healthData.agentMode || healthData.copilotMode || 'MANAGED_PROCESS');
                     setServerHealth({ status: 'ONLINE', latency });
                 } else {
                     setServerHealth({ status: 'ERROR', latency });
@@ -129,7 +129,7 @@ const Nexus: React.FC<NexusProps> = ({ onNavigate }) => {
         else setSiblingError(null);
     };
 
-    const toggleCapability = (cap: keyof CopilotAgentConfig['capabilities']) => {
+    const toggleCapability = (cap: keyof AgentRuntimeConfig['capabilities']) => {
         const newCaps = { ...agentConfig.capabilities, [cap]: !agentConfig.capabilities[cap] };
         const newConfig = { ...agentConfig, capabilities: newCaps };
         setAgentConfig(newConfig);
@@ -338,12 +338,12 @@ const Nexus: React.FC<NexusProps> = ({ onNavigate }) => {
                     </div>
                 </div>
 
-                {/* Copilot Agent Config */}
+                {/* Agent Runtime Config */}
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-lg lg:col-span-2">
                         <div className="flex items-center justify-between mb-6">
                         <div className="flex items-center gap-2">
                             <Bot className="text-blue-400" size={20} />
-                            <h3 className="font-bold text-white text-lg">Copilot Agent Runtime</h3>
+                            <h3 className="font-bold text-white text-lg">GitHub Models Runtime</h3>
                         </div>
                         <div className="flex items-center gap-4">
                             <button onClick={resetAgentSession} disabled={!agentConfig.enabled} className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-red-900/30 border border-slate-700 hover:border-red-500/30 text-xs font-bold text-slate-400 hover:text-red-400 transition-all disabled:opacity-50">
@@ -369,7 +369,7 @@ const Nexus: React.FC<NexusProps> = ({ onNavigate }) => {
                                 </div>
                             </div>
                         </div>
-                            <div className={`p-4 rounded-xl border flex flex-col justify-between h-32 ${copilotMode === 'INTEGRATED_PROCESS' ? 'bg-emerald-950/20 border-emerald-500/30' : (copilotMode === 'EXTERNAL_RELAY' ? 'bg-amber-950/20 border-amber-500/30' : 'bg-slate-950 border-slate-800 opacity-70')}`}>
+                            <div className={`p-4 rounded-xl border flex flex-col justify-between h-32 ${agentMode === 'INTEGRATED_PROCESS' ? 'bg-emerald-950/20 border-emerald-500/30' : (agentMode === 'EXTERNAL_RELAY' ? 'bg-amber-950/20 border-amber-500/30' : 'bg-slate-950 border-slate-800 opacity-70')}`}>
                             <div className="flex justify-between items-start">
                                 <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Operation Mode</div>
                                 <div className="group relative">
@@ -377,9 +377,9 @@ const Nexus: React.FC<NexusProps> = ({ onNavigate }) => {
                                 </div>
                             </div>
                             <div className="flex items-center gap-2 mt-2">
-                                <Radio className={copilotMode === 'INTEGRATED_PROCESS' ? "text-emerald-500" : (copilotMode === 'EXTERNAL_RELAY' ? "text-amber-500" : "text-blue-500")} size={16} />
-                                <span className={`text-sm font-bold ${copilotMode === 'INTEGRATED_PROCESS' ? "text-emerald-400" : (copilotMode === 'EXTERNAL_RELAY' ? "text-amber-400" : "text-white")}`}>
-                                    {copilotMode === 'INTEGRATED_PROCESS' ? 'INTEGRATED RUNTIME' : (copilotMode === 'EXTERNAL_RELAY' ? 'EXTERNAL RELAY' : 'MANAGED PROCESS')}
+                                <Radio className={agentMode === 'INTEGRATED_PROCESS' ? "text-emerald-500" : (agentMode === 'EXTERNAL_RELAY' ? "text-amber-500" : "text-blue-500")} size={16} />
+                                <span className={`text-sm font-bold ${agentMode === 'INTEGRATED_PROCESS' ? "text-emerald-400" : (agentMode === 'EXTERNAL_RELAY' ? "text-amber-400" : "text-white")}`}>
+                                    {agentMode === 'INTEGRATED_PROCESS' ? 'INTEGRATED RUNTIME' : (agentMode === 'EXTERNAL_RELAY' ? 'EXTERNAL RELAY' : 'MANAGED PROCESS')}
                                 </span>
                             </div>
                         </div>

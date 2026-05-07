@@ -1,3 +1,5 @@
+import * as gitStorageService from './gitStorageService.js';
+
 export class RAGService {
     // Phase 2: Task 2.4 - Micro-Ingestion (Assimilate)
     static async assimilateText(chunks, itemId) {
@@ -17,6 +19,7 @@ export class RAGService {
         const data = await response.json();
 
         let totalChunks = 0;
+        let chunksArr = [];
         // 2. For each answer, fetch parent question and thread context
         for (const answer of data.items || []) {
             const threadUrl = `https://api.stackexchange.com/2.3/questions/${answer.question_id}?site=${site}&filter=withbody`;
@@ -26,14 +29,31 @@ export class RAGService {
                 const questionBody = threadData.items?.[0]?.body_markdown || '';
                 // Chunk and embed thread context
                 const chunks = this.chunkText(questionBody + '\n\n' + answer.body_markdown, 1500);
+                for (let i=0; i<chunks.length; i++) {
+                    const ch = chunks[i];
+                    chunksArr.push({
+                        id: `se_${answer.question_id}_${i}`,
+                        text: ch,
+                        metadata: { source: 'StackExchange', threadId: answer.question_id, chunkIndex: i }
+                    });
+                }
                 totalChunks += chunks.length;
             }
         }
         
+        if (chunksArr.length > 0) {
+            try {
+                gitStorageService.storeComponentsBatch('stackexchange', chunksArr, `data: Batch add SE chunks for user ${userId}`);
+            } catch (err) {
+                console.error(`[RAG] Failed to store SE components in git:`, err.message);
+            }
+        }
+
         return {
             source: 'StackExchange',
             timestamp: new Date().toISOString(),
             chunksIndexed: totalChunks,
+            chunks: chunksArr,
             filtersUsed: { site, userId },
             failures: []
         };
@@ -99,6 +119,14 @@ export class RAGService {
             }
         } catch (error) {
             console.error(`[RAG] Error fetching GitHub repo: ${error.message}`);
+        }
+
+        if (chunks.length > 0) {
+            try {
+                gitStorageService.storeComponentsBatch('github', chunks, `data: Batch add ${repoName} github chunks`);
+            } catch (err) {
+                console.error(`[RAG] Failed to store github components in git:`, err.message);
+            }
         }
 
         return {
@@ -179,6 +207,14 @@ export class RAGService {
             }
         } catch (error) {
             console.error(`[RAG] Error fetching ADO repo: ${error.message}`);
+        }
+
+        if (chunks.length > 0) {
+            try {
+                gitStorageService.storeComponentsBatch('vso', chunks, `data: Batch add ${projectName} ADO chunks`);
+            } catch (err) {
+                console.error(`[RAG] Failed to store ADO components in git:`, err.message);
+            }
         }
 
         return {

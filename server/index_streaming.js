@@ -3,13 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import { GoogleGenAI } from '@google/genai';
 
-let CopilotClient;
-try {
-    const sdk = await import('@github/copilot-sdk');
-    CopilotClient = sdk.CopilotClient;
-} catch (e) {
-    console.warn("[Server] @github/copilot-sdk not found. Copilot functionality will be disabled.");
-}
+
 import path from 'path';
 import fs from 'node:fs';
 import { exec } from 'child_process';
@@ -42,26 +36,11 @@ try {
     console.warn("[Server] Failed to load default external env:", e.message);
 }
 
-// --- COPILOT BINARY RESOLUTION ---
-async function resolveCopilotCli() {
-    try {
-        const { stdout } = await execAsync('npm config get prefix');
-        const prefix = stdout.trim();
-        const isWin = process.platform === 'win32';
-        const binDir = isWin ? prefix : path.join(prefix, 'bin');
-        
-        // Prepend to PATH to ensure global npm binary is used over VS Code's internal one
-        process.env.PATH = `${binDir}${path.delimiter}${process.env.PATH}`;
-        console.log(`[Server] Copilot CLI Path resolved to: ${binDir}`);
-    } catch (e) {
-        console.warn(`[Server] Failed to resolve npm prefix: ${e.message}`);
-    }
-}
-resolveCopilotCli();
+
 
 console.log(`[Server] 🔐 API_KEY Present: ${!!process.env.API_KEY ? 'Yes (Loaded)' : 'NO (Gemini Disabled)'}`);
-console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${!!process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (Copilot Disabled)'}`);
-console.log(`[Server] 🚀 STARTUP: v13.7.6-PATCH-1 (Fixing Copilot Routing & Quota)`);
+console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${!!process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
+console.log(`[Server] 🚀 STARTUP: v13.7.6-PATCH-1 (Fixing GitHub Models Routing & Quota)`);
 
 const app = express();
 
@@ -199,7 +178,7 @@ app.post('/api/process', async (req, res) => {
                 let rawRepoData = [];
                 let rawAnswerData = [];
                 try {
-                    console.log(`[Server] Activating Copilot Agent: implementation-planner`);
+                    console.log(`[Server] Activating GitHub Models...`);
                     if (!process.env.GITHUB_TOKEN) {
                             throw new Error('Configuration Error: GITHUB_TOKEN missing on server.');
                     }
@@ -228,116 +207,57 @@ app.post('/api/process', async (req, res) => {
                         console.warn(`[Server] StackExchange scan warning: ${err.message}`);
                     }
 
-                    const client = new CopilotClient({
-                        token: process.env.GITHUB_TOKEN
-                    });
-                    const session = await client.createSession({
-                        customAgents: [{
-                            name: "implementation-planner",
-                            displayName: "Implementation Planner",
-                            description: "Creates detailed implementation plans",
-                            prompt: `You are a technical planning specialist.
-                            CURRENT REPOSITORY CONTEXT:
-                            ${repoContext}
-                            CURRENT STACKEXCHANGE CONTEXT:
-                            ${stackExchangeContext}
-                            Your responsibilities:
-                            - Review the 'CURRENT REPOSITORY CONTEXT' and 'CURRENT STACKEXCHANGE CONTEXT' to find the best matching project or answer.
-                            - Create detailed technical specifications.
-                            - Output strictly in JSON format matching the ResurrectionResult schema.
-                            `
-                        }]
-                    });
+                    // Configure messages array
+                    let gptMessages = [];
+                    const sysContent = envelope.config?.systemInstruction || 'You are a helpful assistant. Output strictly in JSON if requested.';
+                    gptMessages.push({ role: 'system', content: sysContent });
+                    gptMessages.push({ role: 'user', content: `CURRENT REPOSITORY CONTEXT:\n${repoContext}\nCURRENT STACKEXCHANGE CONTEXT:\n${stackExchangeContext}\n\n${finalPrompt}` });
 
-                    let fullText = "";
-                    await new Promise((resolve, reject) => {
-                        let timeout;
-                        let isResolved = false;
-                        
-                        const finish = () => {
-                            if (isResolved) return;
-                            isResolved = true;
-                            if (timeout) clearTimeout(timeout);
-                            resolve();
-                        };
-
-                        const resetTimeout = () => {
-                            if (isResolved) return;
-                            if (timeout) clearTimeout(timeout);
-                            timeout = setTimeout(() => {
-                                console.log("[Server] Copilot stream timeout reached. Resolving early.");
-                                finish();
-                            }, 15000);
-                        };
-
-                        if (typeof session.on === 'function') {
-                            session.on((event) => {
-                                if (event.type === "assistant.message_delta") {
-                                    if (event.data && event.data.deltaContent) {
-                                        fullText += event.data.deltaContent;
-                                        resetTimeout();
-                                    }
-                                }
-                                if (event.type === "assistant.message_done" || event.type === "session.idle") {
-                                    finish();
-                                }
-                                if (event.type === "error") {
-                                    console.error("[Server] Copilot session error event:", event);
-                                    if (!fullText) {
-                                        if (!isResolved) {
-                                            isResolved = true;
-                                            if (timeout) clearTimeout(timeout);
-                                            reject(new Error(event.data?.message || "Session error"));
-                                        }
-                                    } else {
-                                        finish();
-                                    }
-                                }
-                            });
-                        }
-
-                        const sendArgs = { 
-                            prompt: finalPrompt,
-                            agent: "implementation-planner"
-                        };
-
-                        if (typeof session.send === 'function') {
-                            session.send(sendArgs).then(() => resetTimeout()).catch(err => {
-                                if (!isResolved) {
-                                    isResolved = true;
-                                    if (timeout) clearTimeout(timeout);
-                                    reject(err);
-                                }
-                            });
-                        } else {
-                            console.warn("[Server] session.send() not found, falling back to sendAndWait()");
-                            session.sendAndWait(sendArgs).then(response => {
-                                if (!fullText && response.data && response.data.content) {
-                                    fullText = response.data.content;
-                                }
-                                finish();
-                            }).catch(err => {
-                                if (!isResolved) {
-                                    isResolved = true;
-                                    if (timeout) clearTimeout(timeout);
-                                    reject(err);
-                                }
-                            });
-                        }
-                        
-                        resetTimeout();
-                    });
+                    console.log(`[Server] Sending prompt to GitHub Models REST API...`);
                     
-                    output = { 
-                        text: fullText,
-                        meta: { scannedRepos: rawRepoData, scannedAnswers: rawAnswerData }
-                    };
-                    await client.stop();
+                    const response = await fetch('https://models.inference.ai.azure.com/chat/completions', {
+                        signal: AbortSignal.timeout(60000),
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${process.env.GITHUB_TOKEN}`
+                        },
+                        body: JSON.stringify({
+                            model: 'gpt-4o',
+                            messages: gptMessages,
+                            temperature: envelope.config?.temperature ?? 0.1,
+                            max_tokens: envelope.config?.maxOutputTokens ?? 4096,
+                            response_format: envelope.config?.response_format
+                        })
+                    });
+
+                    if (!response.ok) {
+                        const errorText = await response.text();
+                        if (response.status === 413 || (response.status === 400 && errorText.includes('tokens_limit_reached'))) {
+                            console.warn(`[Server] Route C Token limit exceeded dynamically. Triggering Failover...`);
+                            Dispatcher.reportOutcome(route, false);
+                            throw new Error(`ERR_RETRY_${route}`);
+                        }
+
+                        if (response.status === 401) {
+                            throw new Error(`GitHub API Error: 401 Unauthorized. Your GITHUB_TOKEN has likely expired or is invalid.`);
+                        }
+                        throw new Error(`GitHub API Error: ${response.status} - ${errorText}`);
+                    }
+
+                    const data = await response.json();
+                    
+                    let fullText = "";
+                    if (data.choices && data.choices[0] && data.choices[0].message) {
+                        fullText = data.choices[0].message.content;
+                    } else {
+                        throw new Error(`Unexpected response format.`);
+                    }
                     
                     Dispatcher.reportOutcome(route, true);
                     
                 } catch (e) {
-                    console.error(`[Server] Copilot Agent Error:`, e);
+                    console.error(`[Server] GitHub Models Error:`, e);
                     // Partial success is still a "Success" for rate limiting purposes if we returned data
                     if (rawRepoData.length > 0 || rawAnswerData.length > 0) {
                             console.log("[Server] Returning Partial Success (Repos found, Agent failed)");
@@ -347,11 +267,11 @@ app.post('/api/process', async (req, res) => {
                                 result: { 
                                     text: JSON.stringify({
                                         projectId: "ERROR_PARTIAL_RECOVERY",
-                                        modernReadme: `### Agent Error\n\nThe Copilot Agent failed to generate a plan.\n\n**Error Details:** ${e.message}`,
+                                        modernReadme: `### Agent Error\n\nThe GitHub Models agent failed to generate a plan.\n\n**Error Details:** ${e.message}`,
                                         resumeBullets: [],
                                         techStack: [],
                                         modernizationStrategy: "Manual Review Required",
-                                        verificationPlan: ["Check Copilot Subscription", "Verify GITHUB_TOKEN permissions"],
+                                        verificationPlan: ["Check GitHub Models Quota", "Verify GITHUB_TOKEN permissions"],
                                         executionLog: ["Repo Scan: SUCCESS", "Agent Inference: FAILED"],
                                         availableRepositories: rawRepoData,
                                         availableAnswers: rawAnswerData

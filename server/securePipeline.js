@@ -28,22 +28,9 @@ export class SecurePipeline {
     /**
      * Generates a SHA-256 hash of the governing parameters.
      */
-    static generateHash(subject, bodyHtml, metadata = {}) {
-        const normalizedBody = this.normalizeText(bodyHtml);
-        
-        // Sort keys and array values to ensure deterministic JSON stringification
-        const sortedMeta = {};
-        Object.keys(metadata).sort().forEach(key => {
-            const val = metadata[key];
-            if (Array.isArray(val)) {
-                sortedMeta[key] = [...val].sort();
-            } else {
-                sortedMeta[key] = val;
-            }
-        });
-        
-        const metaStr = JSON.stringify(sortedMeta);
-        const payload = `${subject}||${normalizedBody}||${metaStr}`;
+    static generateHash(subject, bodyHtml) {        
+        const bodyText = (bodyHtml || '').replace(/<[^>]+>/g, '').trim();
+        const payload = `${subject}||${bodyText}`;
         return crypto.createHash('sha256').update(payload).digest('hex');
     }
 

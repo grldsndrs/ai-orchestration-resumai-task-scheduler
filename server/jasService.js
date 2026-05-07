@@ -18,6 +18,7 @@ export class JASService {
       5. Generate a "Copilot Brief" designed to help the user use Outlook's "Draft with Copilot" feature.
       6. Generate a "Survey Assistant Prompt" (inside copilotBrief) that can be used by an AI to help the user fill out this specific page based on their background.
       7. Output strictly in JSON format.
+      8. STRICT GROUNDING: Any suggested drafts, prompts, or briefs must draw EXCLUSIVELY from the user's documented skill set and pre-skill evidence (eRAG). Do not include hallucinated experience. The user must be able to understand and explain all references on the spot based on fundamental concepts they have personally mapped.
       
       CONTENT:
       ${jdText?.substring(0, 10000)}
@@ -135,7 +136,7 @@ export class JASService {
         
         let forensicsText = typeof forensics === 'string' ? forensics : JSON.stringify(forensics, null, 2);
         
-        const prompt = `Based on these forensics:\n${forensicsText}\n\nAnd this resume:\n${resume}\n\nProvide a spin strategy. Output strictly in JSON.`;
+        const prompt = `Based on these forensics:\n${forensicsText}\n\nAnd this resume:\n${resume}\n\nREQUIREMENTS:\n1. Provide a spin strategy.\n2. Output strictly in JSON.\n3. STRICT GROUNDING: Any suggested strategy, "Copilot Brief", or examples must draw EXCLUSIVELY from the user's documented skill set and pre-skill evidence (eRAG). Do not reference concepts or frameworks outside of exactly what the user has provided. The user must be able to explain everything on the spot based on fundamental concepts they have mapped personally.`;
         
         const envelope = {
             id: `jas_debate_${Date.now()}`,

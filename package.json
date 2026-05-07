@@ -6,8 +6,8 @@
     "node": ">=18 <24"
   },
   "scripts": {
-    "predev": "node -e \"try { const fs = require('fs'); fs.rmSync('node_modules/.vite', { recursive: true, force: true }); console.log('🧹 Vite Cache Cleared.'); } catch (e) {}\"",
-    "dev": "node server/index.js",
+    "predev": "npx -y kill-port 10000 10001 10002 && node -e \"try { const fs = require('fs'); fs.rmSync('node_modules/.vite', { recursive: true, force: true }); console.log('🧹 Vite Cache Cleared.'); } catch (e) {}\"",
+    "dev": "concurrently \"npx azurite --location .azurite --skipApiVersionCheck\" \"node server/index.js\"",
     "dev:backend": "node server/index.js",
     "server": "node --max-old-space-size=768 server/index.js",
     "build": "vite build",
@@ -66,6 +66,7 @@
     "@vitejs/plugin-legacy": "^6.0.0",
     "@vitejs/plugin-react": "^4.2.1",
     "autoprefixer": "^10.4.20",
+    "azurite": "^3.35.0",
     "concurrently": "^8.2.2",
     "cross-env": "^10.1.0",
     "nock": "^14.0.11",

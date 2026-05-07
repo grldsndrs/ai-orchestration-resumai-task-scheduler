@@ -33,7 +33,7 @@ stages:
         
         # 2. Upload the summary to the ADO build ui
         if [ -f clerk-summary.md ]; then
-          echo "##vso[task.uploadsummary]clerk-summary.md"
+          echo "##vso[task.uploadsummary]$(System.DefaultWorkingDirectory)/clerk-summary.md"
         fi
 
         rm -rf .git

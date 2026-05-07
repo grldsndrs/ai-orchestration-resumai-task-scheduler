@@ -3,11 +3,12 @@ import {
     Mail, Calendar, Edit3, Briefcase, Circle, XCircle, 
     GitBranch, Settings, Database, Brain, Play, CheckSquare, Square, 
     ChevronDown, UploadCloud, FileText, Bot, Zap, ShieldCheck, RefreshCw,
-    Target, Rocket, Gauge, Activity, AlertCircle, CheckCircle2, ExternalLink
+    Target, Rocket, Gauge, Activity, AlertCircle, CheckCircle2, ExternalLink, Users
 } from 'lucide-react';
 import clsx from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import JasForm from './JasForm';
+import NetworkingForm from './NetworkingForm';
 import { AIFeatureMan } from '../services/AIFeatureMan';
 import CommandCenter from './CommandCenter';
 
@@ -17,6 +18,29 @@ function cn(...inputs: (string | undefined | null | false)[]) {
 
 type AddinTab = 'context' | 'ado' | 'command' | 'settings';
 type OutlookContext = 'email_job' | 'calendar_foci' | 'compose_email';
+
+const handle401Response = (res: Response) => {
+    if (res.status === 401) {
+        console.warn("[NexusAddin] Auth token 401 rejection... Clearing caches and forcing dialog auth.");
+        localStorage.removeItem('msa_fallback_token');
+        localStorage.removeItem('nexus_microsoft_token');
+        localStorage.removeItem('msa_microsoft_token');
+        localStorage.setItem('force_dialog_auth', 'true');
+        
+        try {
+            if (typeof Office !== 'undefined' && Office.context && Office.context.roamingSettings) {
+                Office.context.roamingSettings.remove('nexus_microsoft_token');
+                Office.context.roamingSettings.remove('msa_fallback_token');
+                Office.context.roamingSettings.remove('msa_microsoft_token');
+                Office.context.roamingSettings.saveAsync();
+            }
+        } catch (e) {
+            console.error("[NexusAddin] Failed to clear roamingSettings on 401", e);
+        }
+        return true;
+    }
+    return false;
+};
 
 export default function NexusAddin({ 
     onNavigate, 
@@ -34,7 +58,7 @@ export default function NexusAddin({
     const [autoDetect, setAutoDetect] = useState(true);
     const [bootstrapState, setBootstrapState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
     const [bootstrapMessage, setBootstrapMessage] = useState('');
-    const [workflowMode, setWorkflowMode] = useState<'idle' | 'job_search' | 'projects'>('idle');
+    const [workflowMode, setWorkflowMode] = useState<'idle' | 'job_search' | 'projects' | 'project_resurrection'>('idle');
     const [isTagging, setIsTagging] = useState(false);
     const [manualPrompt, setManualPrompt] = useState<string | null>(null);
     const [manualActionType, setManualActionType] = useState<string | null>(null);
@@ -53,6 +77,7 @@ export default function NexusAddin({
     const [apiCapabilities, setApiCapabilities] = useState({ auth: true, extendedProperties: true });
     const [mailboxVersion, setMailboxVersion] = useState<string | null>(null);
     const [hostInfo, setHostInfo] = useState<any>(null);
+    const [emailBodyString, setEmailBodyString] = useState<string>('');
 
     React.useEffect(() => {
         const checkAuth = async () => {
@@ -61,14 +86,28 @@ export default function NexusAddin({
                 try {
                     if (typeof Office !== 'undefined' && Office.context && Office.context.roamingSettings) {
                         const roamingToken = Office.context.roamingSettings.get('nexus_microsoft_token');
-                        if (roamingToken) {
-                            storedToken = roamingToken as string;
+                        if (roamingToken && typeof roamingToken === 'string') {
+                            storedToken = roamingToken;
                         }
                     }
                 } catch (e) {}
             }
             if (storedToken) {
                 setAuthError(null);
+                
+                // Auto-start worker in background on load
+                fetch('/api/worker/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ accessToken: storedToken })
+                })
+                .then(res => {
+                    if (handle401Response(res)) {
+                        setAuthError("Session expired. Please authorize again.");
+                    }
+                })
+                .catch(e => console.warn("Failed to auto-start worker loop:", e));
+
                 return;
             }
             const office = (window as any).Office;
@@ -79,8 +118,10 @@ export default function NexusAddin({
                     setApiCapabilities(prev => ({ ...prev, auth: false }));
                     return;
                 }
+                
                 try {
-                    await office.auth.getAccessToken({ allowSignInPrompt: false, allowConsentPrompt: false });
+                    console.log("[NexusAddin] Initial silent auth check...");
+                    const token = await office.auth.getAccessToken({ allowSignInPrompt: false, allowConsentPrompt: false });
                     setAuthError(null);
                 } catch (e: any) {
                     console.warn("Initial auth check failed:", e);
@@ -109,7 +150,7 @@ export default function NexusAddin({
         return () => clearInterval(interval);
     }, []);
 
-    const fetchWorkflowEmails = async (mode: 'job_search' | 'projects') => {
+    const fetchWorkflowEmails = async (mode: 'job_search' | 'projects' | 'networking' | 'project_resurrection' | 'idle') => {
         setIsLoadingEmails(true);
         try {
             const token = await graphClient?.getAccessToken();
@@ -117,10 +158,11 @@ export default function NexusAddin({
                 setIsLoadingEmails(false);
                 return;
             }
-            const category = mode === 'job_search' ? 'MSA: JAS' : 'MSA: Project';
+            const category = mode === 'job_search' ? 'MSA: JAS' : mode === 'networking' ? 'MSA: Networking' : 'MSA: Project';
             const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages?$filter=categories/any(a:a eq '${category}')&$select=id,subject,receivedDateTime,from&$top=10`, {
                 headers: { 'Authorization': `Bearer ${token}` }
             });
+            handle401Response(res);
             if (res.ok) {
                 const data = await res.json();
                 setWorkflowEmails(data.value || []);
@@ -175,6 +217,8 @@ export default function NexusAddin({
             let analysis;
             if (category === 'MSA: JAS') {
                 analysis = await AIFeatureMan.getInstance().performMarketForensics(text);
+            } else if (category === 'MSA: Networking') {
+                analysis = await AIFeatureMan.getInstance().performNetworkingForensics(text);
             } else {
                 analysis = await AIFeatureMan.getInstance().performProjectAnalysis(text);
             }
@@ -185,9 +229,10 @@ export default function NexusAddin({
                 cleanPrompt = cleanPrompt.replace(/JOB DESCRIPTION:[\s\S]*?(?=OUTPUT:|$)/i, '');
                 cleanPrompt = cleanPrompt.replace(/MARKET ANALYSIS:[\s\S]*?(?=OUTPUT:|$)/i, '');
                 cleanPrompt = cleanPrompt.replace(/PROJECT CONTEXT:[\s\S]*?(?=OUTPUT:|$)/i, '');
+                cleanPrompt = cleanPrompt.replace(/TARGET PROFILE \/ MESSAGE:[\s\S]*?(?=OUTPUT:|$)/i, '');
                 
                 setManualPrompt(cleanPrompt.trim());
-                setManualActionType(category === 'MSA: JAS' ? 'MARKET_FORENSICS' : 'PROJECT_ANALYSIS');
+                setManualActionType(category === 'MSA: JAS' ? 'MARKET_FORENSICS' : category === 'MSA: Networking' ? 'NETWORKING_FORENSICS' : 'PROJECT_ANALYSIS');
                 setManualActionCategory(category);
                 setManualActionText('');
                 setManualError(null);
@@ -199,6 +244,12 @@ export default function NexusAddin({
             // Extract the actual analysis payload if it's wrapped (Project Analysis returns { status, analysis })
             const analysisToSave = (category === 'MSA: Project' && analysis.analysis) ? analysis.analysis : analysis;
 
+            if (!token) {
+                console.error("Token is missing! Cannot finalize ingestion.");
+                // Log but don't crash entirely so we can see what's happening
+                alert("Auth Token is missing. Please authenticate using the Settings tab.");
+            }
+
             // Finalize ingestion via backend (Standard Data Request)
             const res = await fetch('/api/ingest/finalize', {
                 method: 'POST',
@@ -208,9 +259,11 @@ export default function NexusAddin({
                     analysis: analysisToSave,
                     accessToken: token,
                     subject: item.subject,
-                    itemId: restId
+                    itemId: restId,
+                    rawBody: text
                 })
             });
+            handle401Response(res);
 
             if (res.ok) {
                 // Refresh the item context
@@ -282,6 +335,7 @@ export default function NexusAddin({
                         },
                         body: JSON.stringify(marketAttachment)
                     });
+                    handle401Response(marketRes);
                     if (!marketRes.ok) {
                         console.error('[NexusAddin] Failed to save Market Analysis attachment:', await marketRes.text());
                     }
@@ -304,6 +358,7 @@ export default function NexusAddin({
                         },
                         body: JSON.stringify(spinAttachment)
                     });
+                    handle401Response(spinRes);
                     if (!spinRes.ok) {
                         console.error('[NexusAddin] Failed to save Spin Strategy attachment:', await spinRes.text());
                     }
@@ -343,6 +398,15 @@ export default function NexusAddin({
                     sender: item.from?.emailAddress || item.sender?.emailAddress
                 })
             }).catch(e => console.error("Failed to sync context:", e));
+
+            setEmailBodyString('');
+            if (item.body && item.body.getAsync) {
+                item.body.getAsync(office.CoercionType.Text, (result: any) => {
+                    if (result.status === office.AsyncResultStatus.Succeeded) {
+                        setEmailBodyString(result.value);
+                    }
+                });
+            }
 
             const isCompose = item.itemId === null || item.itemId === undefined;
             if (item.itemType === 'appointment') {
@@ -405,8 +469,9 @@ export default function NexusAddin({
                             const ldRes = await fetch('/api/ingest/living-document', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ subject: subjectStr, category, accessToken: token })
+                                body: JSON.stringify({ subject: subjectStr, category, itemId: restId, accessToken: token })
                             });
+                            handle401Response(ldRes);
                             if (ldRes.ok) {
                                 const ldData = await ldRes.json();
                                 if (ldData.status === 'SUCCESS' && ldData.data.id) {
@@ -600,6 +665,22 @@ export default function NexusAddin({
         };
     }, []);
 
+    useEffect(() => {
+        const handleExecutePipeline = (e: any) => {
+            const pipeline = e.detail?.pipeline?.toUpperCase();
+            if (pipeline === 'FORENSICS' || pipeline === 'STRATEGY') {
+                setWorkflowMode('job_search');
+                setActiveTab('context');
+            } else if (pipeline === 'LAZARUS') {
+                setWorkflowMode('project_resurrection');
+                setActiveTab('context');
+            }
+        };
+
+        window.addEventListener('EXECUTE_PIPELINE', handleExecutePipeline);
+        return () => window.removeEventListener('EXECUTE_PIPELINE', handleExecutePipeline);
+    }, []);
+
     // Context: Calendar Tasks
     const [tasks, setTasks] = useState([
         { id: 1, text: 'Review PR #42 for faceTracker', status: 'pending' },
@@ -660,6 +741,9 @@ export default function NexusAddin({
                     const office = (window as any).Office;
                     const item = office?.context?.mailbox?.item;
                     const token = await graphClient?.getAccessToken();
+                    if (!token) {
+                        alert("Auth Token is missing. Please authenticate using the Settings tab.");
+                    }
                     let restId = item?.itemId;
                     if (office?.context?.mailbox?.convertToRestId && item?.itemId) {
                         restId = office.context.mailbox.convertToRestId(item.itemId, office.MailboxEnums.RestVersion.v2_0);
@@ -676,6 +760,7 @@ export default function NexusAddin({
                             itemId: restId
                         })
                     });
+                    handle401Response(res);
 
                     if (res.ok) {
                         handleItemChange();
@@ -692,50 +777,60 @@ export default function NexusAddin({
     };
 
     const renderContextTab = () => {
-        if (!activeItem && isOfficeInitialized) {
-            return (
-                <div className="flex flex-col h-full space-y-6 animate-in fade-in duration-500">
-                    <div className="bg-slate-800/30 p-4 rounded-xl border border-slate-700/50">
-                        <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-2">
-                            <Gauge size={14} /> Command Center
-                        </h3>
-                        
-                        <div className="grid grid-cols-1 gap-3">
-                            <button 
-                                onClick={() => setWorkflowMode('job_search')}
-                                className={cn(
-                                    "flex items-center gap-4 p-4 rounded-lg border transition-all text-left group",
-                                    workflowMode === 'job_search' ? "bg-indigo-600/20 border-indigo-500" : "bg-slate-800 border-slate-700 hover:border-slate-500"
-                                )}
-                            >
-                                <div className={cn("p-2 rounded-lg", workflowMode === 'job_search' ? "bg-indigo-600 text-white" : "bg-slate-700 text-slate-400 group-hover:text-white")}>
-                                    <Briefcase size={20} />
-                                </div>
-                                <div>
-                                    <div className="text-sm font-bold text-white">Look for Work</div>
-                                    <div className="text-[10px] text-slate-400">Activate JAS Workflow Engine</div>
-                                </div>
-                            </button>
+        const subjectStr = typeof activeItem?.subject === 'string' ? activeItem.subject : '';
+        const hasJASTag = activeItem && activeItem.categories && typeof activeItem.categories.getAsync === 'function';
+        const hasProjectTag = activeItem && activeItem.categories && typeof activeItem.categories.getAsync === 'function';
+        
+        const isJAS = workflowMode === 'job_search' || 
+                      (hasJASTag && activeItem.categories.includes && activeItem.categories.includes('MSA: JAS')) ||
+                      subjectStr.includes('[JAS]');
+        const isProject = workflowMode === 'projects' || 
+                          (hasProjectTag && activeItem.categories.includes && activeItem.categories.includes('MSA: Project')) ||
+                          subjectStr.includes('[Project]');
 
-                            <button 
-                                onClick={() => setWorkflowMode('projects')}
-                                className={cn(
-                                    "flex items-center gap-4 p-4 rounded-lg border transition-all text-left group",
-                                    workflowMode === 'projects' ? "bg-emerald-600/20 border-emerald-500" : "bg-slate-800 border-slate-700 hover:border-slate-500"
-                                )}
-                            >
-                                <div className={cn("p-2 rounded-lg", workflowMode === 'projects' ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-400 group-hover:text-white")}>
-                                    <Target size={20} />
-                                </div>
-                                <div>
-                                    <div className="text-sm font-bold text-white">Manage Projects</div>
-                                    <div className="text-[10px] text-slate-400">Project Evolution & Handoff</div>
-                                </div>
-                            </button>
-                        </div>
+        return (
+            <div className="flex flex-col h-full space-y-6 animate-in fade-in duration-500">
+                {/* Command Center block that is now ALWAYS visible */}
+                <div className="bg-slate-800/30 p-4 rounded-xl border border-slate-700/50">
+                    <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4 flex items-center gap-2">
+                        <Gauge size={14} /> Command Center
+                    </h3>
+                    
+                    <div className="grid grid-cols-1 gap-3 mb-4">
+                        <button 
+                            onClick={() => setWorkflowMode('job_search')}
+                            className={cn(
+                                "flex items-center gap-4 p-4 rounded-lg border transition-all text-left group",
+                                workflowMode === 'job_search' ? "bg-indigo-600/20 border-indigo-500" : "bg-slate-800 border-slate-700 hover:border-slate-500"
+                            )}
+                        >
+                            <div className={cn("p-2 rounded-lg", workflowMode === 'job_search' ? "bg-indigo-600 text-white" : "bg-slate-700 text-slate-400 group-hover:text-white")}>
+                                <Briefcase size={20} />
+                            </div>
+                            <div>
+                                <div className="text-sm font-bold text-white">Look for Work</div>
+                                <div className="text-[10px] text-slate-400">Activate JAS Workflow Engine</div>
+                            </div>
+                        </button>
+
+                        <button 
+                            onClick={() => setWorkflowMode('projects')}
+                            className={cn(
+                                "flex items-center gap-4 p-4 rounded-lg border transition-all text-left group",
+                                workflowMode === 'projects' ? "bg-emerald-600/20 border-emerald-500" : "bg-slate-800 border-slate-700 hover:border-slate-500"
+                            )}
+                        >
+                            <div className={cn("p-2 rounded-lg", workflowMode === 'projects' ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-400 group-hover:text-white")}>
+                                <Target size={20} />
+                            </div>
+                            <div>
+                                <div className="text-sm font-bold text-white">Manage Projects</div>
+                                <div className="text-[10px] text-slate-400">Project Evolution & Handoff</div>
+                            </div>
+                        </button>
                     </div>
 
-                    {workflowMode !== 'idle' && (
+                    {workflowMode !== 'idle' ? (
                         <div className="space-y-4">
                             <div className="bg-indigo-900/10 border border-indigo-500/20 rounded-lg p-4 animate-in slide-in-from-top-2 flex items-center justify-between">
                                 <div>
@@ -799,66 +894,55 @@ export default function NexusAddin({
                                 </div>
                             </div>
                         </div>
-                    ) || (
-                        <div className="text-center p-8">
-                            <Mail size={40} className="mx-auto text-slate-700 mb-3 opacity-20" />
-                            <p className="text-xs text-slate-500 italic">Select an item to begin orchestration</p>
-                        </div>
+                    ) : (
+                        !activeItem && (
+                            <div className="text-center p-8">
+                                <Mail size={40} className="mx-auto text-slate-700 mb-3 opacity-20" />
+                                <p className="text-xs text-slate-500 italic">Select an item to begin orchestration</p>
+                            </div>
+                        )
                     )}
                 </div>
-            );
-        }
 
-        const subjectStr = typeof activeItem?.subject === 'string' ? activeItem.subject : '';
-        const hasJASTag = activeItem && activeItem.categories && typeof activeItem.categories.getAsync === 'function';
-        const hasProjectTag = activeItem && activeItem.categories && typeof activeItem.categories.getAsync === 'function';
-        
-        const isJAS = workflowMode === 'job_search' || 
-                      (hasJASTag && activeItem.categories.includes && activeItem.categories.includes('MSA: JAS')) ||
-                      subjectStr.includes('[JAS]');
-        const isProject = workflowMode === 'projects' || 
-                          (hasProjectTag && activeItem.categories.includes && activeItem.categories.includes('MSA: Project')) ||
-                          subjectStr.includes('[Project]');
-
-        return (
-            <div className="space-y-6">
-                {/* Detected Context Header */}
-                <div className="bg-slate-800/50 p-3 rounded-lg border border-slate-700 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-                            {isJAS ? 'JAS Workflow' : isProject ? 'Project Context' : 'Current Context'}
-                        </span>
-                        <button 
-                            onClick={handleItemChange}
-                            className="p-1 hover:bg-slate-700 rounded text-slate-400 hover:text-slate-200 transition-colors"
-                            title="Refresh Data"
-                        >
-                            <RefreshCw size={12} />
-                        </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                        {workflowMode !== 'idle' && (
-                            <button 
-                                onClick={() => setWorkflowMode('idle')}
-                                className="text-[10px] font-bold px-2 py-1 rounded uppercase bg-slate-700 hover:bg-slate-600 text-slate-300 transition-colors"
-                                title="Exit Workflow"
-                            >
-                                Exit
-                            </button>
-                        )}
-                        <span className={cn(
-                            "text-[10px] font-bold px-2 py-1 rounded uppercase",
-                            isJAS ? "bg-indigo-500/20 text-indigo-400" : 
-                            isProject ? "bg-emerald-500/20 text-emerald-400" : 
-                            "bg-slate-700 text-slate-400"
-                        )}>
-                            {detectedContext === 'email_job' && 'Reading Email'}
-                            {detectedContext === 'calendar_foci' && 'Calendar Event'}
-                            {detectedContext === 'compose_email' && 'Composing Email'}
-                            {!detectedContext && 'Detecting...'}
-                        </span>
-                    </div>
-                </div>
+                {activeItem && (
+                    <div className="space-y-6">
+                        {/* Detected Context Header */}
+                        <div className="bg-slate-800/50 p-3 rounded-lg border border-slate-700 flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                                <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                                    {isJAS ? 'JAS Workflow' : isProject ? 'Project Context' : 'Current Context'}
+                                </span>
+                                <button 
+                                    onClick={handleItemChange}
+                                    className="p-1 hover:bg-slate-700 rounded text-slate-400 hover:text-slate-200 transition-colors"
+                                    title="Refresh Data"
+                                >
+                                    <RefreshCw size={12} />
+                                </button>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                {workflowMode !== 'idle' && (
+                                    <button 
+                                        onClick={() => setWorkflowMode('idle')}
+                                        className="text-[10px] font-bold px-2 py-1 rounded uppercase bg-slate-700 hover:bg-slate-600 text-slate-300 transition-colors"
+                                        title="Exit Workflow"
+                                    >
+                                        Exit
+                                    </button>
+                                )}
+                                <span className={cn(
+                                    "text-[10px] font-bold px-2 py-1 rounded uppercase",
+                                    isJAS ? "bg-indigo-500/20 text-indigo-400" : 
+                                    isProject ? "bg-emerald-500/20 text-emerald-400" : 
+                                    "bg-slate-700 text-slate-400"
+                                )}>
+                                    {detectedContext === 'email_job' && 'Reading Email'}
+                                    {detectedContext === 'calendar_foci' && 'Calendar Event'}
+                                    {detectedContext === 'compose_email' && 'Composing Email'}
+                                    {!detectedContext && 'Detecting...'}
+                                </span>
+                            </div>
+                        </div>
 
                 {/* Contextual UI based on actual Outlook context */}
                 {detectedContext === 'email_job' && (
@@ -1133,6 +1217,8 @@ export default function NexusAddin({
                                 </button>
                             </div>
                         )}
+                    </div>
+                )}
                     </div>
                 )}
             </div>
@@ -1427,7 +1513,7 @@ export default function NexusAddin({
                         return;
                     }
 
-                    const origin = window.location.origin.replace('localhost', '127.0.0.1');
+                    const origin = window.location.origin;
                     const redirectUri = `${origin}/api/auth/microsoft/callback`;
                     const response = await fetch(`/api/auth/microsoft/url?redirect_uri=${encodeURIComponent(redirectUri)}`);
                     if (!response.ok) {
@@ -1451,12 +1537,19 @@ export default function NexusAddin({
                             const res = await fetch('/api/setup/bootstrap', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ accessToken: event.data.token })
+                                body: JSON.stringify({ accessToken: event.data.token, force: true })
                             });
                             const data = await res.json();
                             if (data.success) {
                                 setBootstrapState('success');
                                 setBootstrapMessage('Bootstrap complete! Categories and calendar created.');
+                                
+                                fetch('/api/worker/start', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ accessToken: event.data.token })
+                                }).catch(console.error);
+
                                 setTimeout(() => setBootstrapState('idle'), 5000);
                             } else {
                                 setBootstrapState('error');
@@ -1484,12 +1577,19 @@ export default function NexusAddin({
                             const res = await fetch('/api/setup/bootstrap', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ accessToken: token })
+                                body: JSON.stringify({ accessToken: token, force: true })
                             });
                             const data = await res.json();
                             if (data.success) {
                                 setBootstrapState('success');
                                 setBootstrapMessage('Bootstrap complete! Categories and calendar created.');
+                                
+                                fetch('/api/worker/start', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ accessToken: token })
+                                }).catch(console.error);
+
                                 setTimeout(() => setBootstrapState('idle'), 5000);
                             } else {
                                 setBootstrapState('error');
@@ -1574,7 +1674,7 @@ export default function NexusAddin({
                                         const openFallbackDialog = () => {
                                             setBootstrapMessage('Opening fallback auth dialog...');
                                             
-                                            const origin = window.location.origin.replace('localhost', '127.0.0.1');
+                                            const origin = window.location.origin;
                                             const redirectUri = `${origin}/api/auth/microsoft/callback`;
                                             const loginUrl = `${origin}/api/auth/microsoft/login?redirect_uri=${encodeURIComponent(redirectUri)}`;
 
@@ -1592,11 +1692,17 @@ export default function NexusAddin({
                                                         const token = event.newValue;
                                                         localStorage.removeItem('msa_fallback_token');
                                                         localStorage.removeItem('msa_auth_status');
+                                                        localStorage.removeItem('force_dialog_auth');
                                                         window.removeEventListener('storage', handleStorageFallback);
                                                         
                                                         dialog.close();
                                                         if (token && graphClient?.setFallbackToken) {
                                                             graphClient.setFallbackToken(token);
+                                                            fetch('/api/worker/start', {
+                                                                method: 'POST',
+                                                                headers: { 'Content-Type': 'application/json' },
+                                                                body: JSON.stringify({ accessToken: token })
+                                                            }).catch(console.error);
                                                         }
                                                         setBootstrapState('success');
                                                         setBootstrapMessage('Authorization complete (via fallback)!');
@@ -1627,9 +1733,15 @@ export default function NexusAddin({
                                                         
                                                         if (messageFromDialog.type === 'OAUTH_AUTH_SUCCESS') {
                                                             window.removeEventListener('storage', handleStorageFallback);
+                                                            localStorage.removeItem('force_dialog_auth');
                                                             dialog.close();
                                                             if (messageFromDialog.token && graphClient?.setFallbackToken) {
                                                                 graphClient.setFallbackToken(messageFromDialog.token);
+                                                                fetch('/api/worker/start', {
+                                                                    method: 'POST',
+                                                                    headers: { 'Content-Type': 'application/json' },
+                                                                    body: JSON.stringify({ accessToken: messageFromDialog.token })
+                                                                }).catch(console.error);
                                                             }
                                                             setBootstrapState('success');
                                                             setBootstrapMessage('Authorization complete!');
@@ -1656,10 +1768,19 @@ export default function NexusAddin({
 
                                         if (office && office.auth && typeof office.auth.getAccessToken === 'function') {
                                             try {
-                                                await office.auth.getAccessToken({ allowSignInPrompt: true, allowConsentPrompt: true });
-                                                setBootstrapState('success');
-                                                setBootstrapMessage('SSO Authorization complete!');
-                                                setAuthError(null);
+                                                console.log("[NexusAddin] Attempting to get Microsoft SSO token...");
+                                                const token = await office.auth.getAccessToken({ allowSignInPrompt: true, allowConsentPrompt: true });
+                                                
+                                                console.log(`[SSO INSPECTION] Token starts with: ${token.substring(0, 15)}...`);
+                                                
+                                                if (token && token.startsWith('Ew')) {
+                                                    console.warn("SSO provided an OBO-incompatible legacy MSA token. Falling back to Office Dialog API to get a Converged Graph token.");
+                                                    openFallbackDialog();
+                                                } else {
+                                                    setBootstrapState('success');
+                                                    setBootstrapMessage('SSO Authorization complete!');
+                                                    setAuthError(null);
+                                                }
                                             } catch (ssoError: any) {
                                                 console.warn("SSO failed, falling back to Office Dialog API:", ssoError);
                                                 openFallbackDialog();
@@ -1859,9 +1980,11 @@ export default function NexusAddin({
                             
                             <div className="bg-white border border-amber-200 rounded-lg p-3 mb-4 shrink-0">
                                 <p className="text-[10px] font-bold text-amber-600 uppercase mb-2">Prompt to Copy</p>
-                                <div className="text-xs font-mono text-slate-700 bg-slate-50 p-3 rounded border border-slate-200 max-h-32 overflow-y-auto whitespace-pre-wrap custom-scrollbar">
-                                    {manualPrompt}
-                                </div>
+                                <textarea 
+                                    className="w-full text-xs font-mono text-slate-700 bg-slate-50 p-3 rounded border border-slate-200 resize-y min-h-[120px] max-h-64 custom-scrollbar focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                    value={manualPrompt || ''}
+                                    onChange={(e) => setManualPrompt(e.target.value)}
+                                />
                                 <button 
                                     onClick={() => {
                                         // Office Add-in iframes block navigator.clipboard, so we use the reliable execCommand fallback as primary
@@ -1940,6 +2063,9 @@ export default function NexusAddin({
                                             const office = (window as any).Office;
                                             const item = office?.context?.mailbox?.item;
                                             const token = await graphClient?.getAccessToken();
+                                            if (!token) {
+                                                alert("Auth Token is missing. Please authenticate using the Settings tab.");
+                                            }
                                             let restId = item?.itemId;
                                             if (office?.context?.mailbox?.convertToRestId && item?.itemId) {
                                                 restId = office.context.mailbox.convertToRestId(item.itemId, office.MailboxEnums.RestVersion.v2_0);
