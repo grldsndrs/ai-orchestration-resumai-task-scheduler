@@ -43,21 +43,19 @@ Implements Microsoft Graph API integration via secure OAuth PKCE exchanges to bi
 
 ---
 
-## 3. High-Level Architectural Flow
+## 3. High-Level Architectural Flow: Multi-Agent Workflow
 
 The following sequence details how the robust agentic context is built via the two-phase pipeline pattern.
 
 ```mermaid
 sequenceDiagram
-    title Multi-Agent Workflow: Two-Phase RAG and Delegation
-
     participant User
-    participant Frontend as Frontend (Taskpane)
-    participant Backend as Backend Ingestion Route
-    participant GitStore as Local Git Store
-    participant Dist as Orchestrator (Distributor)
-    participant AI as AI Executor (Multi-Tier)
-    participant VectorDB as Vector Database
+    participant Frontend as "Frontend (Taskpane)"
+    participant Backend as "Backend Ingestion Route"
+    participant GitStore as "Local Git Store"
+    participant Dist as "Orchestrator (Distributor)"
+    participant AI as "AI Executor (Multi-Tier)"
+    participant VectorDB as "Vector Database"
 
     User->>Frontend: Upload file / URL / Sync Repo
     Frontend->>Backend: Post Raw Payload
