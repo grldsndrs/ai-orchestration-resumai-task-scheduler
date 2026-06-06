@@ -9,7 +9,7 @@ export default [
     { ignores: ["dist", "node_modules", ".azurite", "playwright-report", "test-results"] },
     js.configs.recommended,
     {
-        files: ["**/*.{ts,tsx}"],
+        files: ["**/*.{ts,tsx,js,jsx}"],
         languageOptions: {
             parser: tsParser,
             globals: {

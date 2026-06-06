@@ -1,16 +1,38 @@
 import * as gitStorageService from './gitStorageService.js';
 
 export class RAGService {
+    // Phase 1: Knowledge Layer Hardening (Data Lineage)
+    static MetadataFactory(sourceType, usageContext, source, additionalParams = {}, overrides = {}) {
+        return {
+            source,
+            sourceType,
+            usageContext,
+            ...additionalParams,
+            ...overrides
+        };
+    }
+
     // Phase 2: Task 2.4 - Micro-Ingestion (Assimilate)
-    static async assimilateText(chunks, itemId) {
+    static async assimilateText(chunks, itemId, metadataProps = {}) {
         console.log(`[RAG] Assimilating ${chunks.length} chunks from item ${itemId}`);
+        const { sourceType = 'DOCUMENT', usageContext = 'learning' } = metadataProps;
+        
+        const enrichedChunks = chunks.map((ch, i) => ({
+            id: `doc_${itemId}_${i}`,
+            text: ch,
+            metadata: this.MetadataFactory(sourceType, usageContext, 'Document', {
+                itemId,
+                chunkIndex: i
+            })
+        }));
+        
         // 3. Push to vector DB (mocked for now)
-        console.log(`[RAG] Pushed ${chunks.length} chunks to vector DB.`);
-        return { success: true, chunksIndexed: chunks.length };
+        console.log(`[RAG] Pushed ${enrichedChunks.length} chunks to vector DB.`);
+        return { success: true, chunksIndexed: enrichedChunks.length };
     }
 
     // Phase 2: Task 2.2 - Stack Exchange Deep Context Extraction
-    static async syncStackExchange(userId, site = 'stackoverflow') {
+    static async syncStackExchange(userId, site = 'stackoverflow', additionalMetadata = {}) {
         console.log(`[RAG] Deep sync StackExchange for user ${userId}`);
         // 1. Fetch user's answers
         const url = `https://api.stackexchange.com/2.3/users/${userId}/answers?order=desc&sort=votes&site=${site}&filter=!9_bDDxJY5`;
@@ -34,7 +56,10 @@ export class RAGService {
                     chunksArr.push({
                         id: `se_${answer.question_id}_${i}`,
                         text: ch,
-                        metadata: { source: 'StackExchange', threadId: answer.question_id, chunkIndex: i }
+                        metadata: this.MetadataFactory('STACK_EXCHANGE', 'applied', 'StackExchange', {
+                            threadId: answer.question_id, 
+                            chunkIndex: i
+                        }, additionalMetadata)
                     });
                 }
                 totalChunks += chunks.length;
@@ -60,7 +85,7 @@ export class RAGService {
     }
 
     // Phase 2: Task 2.3 - GitHub/ADO Macro-Ingestion
-    static async syncGitHub(repoName, token) {
+    static async syncGitHub(repoName, token, additionalMetadata = {}) {
         console.log(`[RAG] Syncing GitHub repo ${repoName}`);
         // Scan/clone/query, chunk, embed
         let files = [];
@@ -104,7 +129,11 @@ export class RAGService {
                                         chunks.push({
                                             id: `github_${repoName.replace(/\//g, '_')}_${file.name}_${i}`,
                                             text: fileChunks[i],
-                                            metadata: { source: 'GitHub', repo: repoName, file: file.name, chunkIndex: i }
+                                            metadata: this.MetadataFactory('REPOSITORY', 'execution', 'GitHub', {
+                                                repo: repoName, 
+                                                file: file.name, 
+                                                chunkIndex: i
+                                            }, additionalMetadata)
                                         });
                                     }
                                 }
@@ -139,7 +168,7 @@ export class RAGService {
         };
     }
 
-    static async syncADO(projectName, token) {
+    static async syncADO(projectName, token, additionalMetadata = {}) {
         console.log(`[RAG] Syncing ADO project ${projectName}`);
         // 1. Fetch project contents using Azure DevOps REST API
         let items = [];
@@ -166,7 +195,7 @@ export class RAGService {
             // Fetch repository items (assuming default repo name matches project name)
             const response = await fetch(`https://dev.azure.com/${org}/${project}/_apis/git/repositories/${project}/items?api-version=6.0`, {
                 headers: {
-                    'Authorization': `Basic ${Buffer.from(`:${token}`).toString('base64')}`,
+                    'Authorization': 'Basic ' + Buffer.from(':' + token).toString('base64'),
                     'Accept': 'application/json'
                 }
             });
@@ -182,7 +211,7 @@ export class RAGService {
                         try {
                             const contentResp = await fetch(item.url, {
                                 headers: {
-                                    'Authorization': `Basic ${Buffer.from(`:${token}`).toString('base64')}`,
+                                    'Authorization': 'Basic ' + Buffer.from(':' + token).toString('base64'),
                                     'Accept': 'text/plain'
                                 }
                             });
@@ -193,7 +222,11 @@ export class RAGService {
                                     chunks.push({
                                         id: `ado_${project}_${item.path.replace(/[^a-zA-Z0-9]/g, '_')}_${i}`,
                                         text: fileChunks[i],
-                                        metadata: { source: 'ADO', project: project, file: item.path, chunkIndex: i }
+                                        metadata: this.MetadataFactory('REPOSITORY', 'execution', 'ADO', {
+                                            project: project, 
+                                            file: item.path, 
+                                            chunkIndex: i
+                                        }, additionalMetadata)
                                     });
                                 }
                             }

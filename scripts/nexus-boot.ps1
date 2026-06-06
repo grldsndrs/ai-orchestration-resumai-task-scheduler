@@ -22,7 +22,7 @@ if ((Test-Path $nodeModulesPath)) {
 
 Log-Info "Launching Server..."
 Push-Location $Global:mainRepoPath
-$logPath = "C:\Users\grlds\.msa-control-plane\server-logs.txt"
+$logPath = "C:\Users\redacted\.msa-control-plane\server-logs.txt"
 $logDir = Split-Path $logPath
 if (-not (Test-Path $logDir)) {
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null

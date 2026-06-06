@@ -36,9 +36,9 @@ export class SchedulingEngine {
     }
     
     static findStrategicSlot(bus: BusBar, durationSlots: number, graduation: any, startSlot: number): number {
-        // Simple strategy: find first available gap matching duration
-        // Ignores graduation logic for this recovery fix to ensure stability
-        return this.findGap(bus, startSlot, durationSlots);
+        // Gravity dictates where the task wants to 'settle' via softStart.
+        const preferredStart = graduation?.softStart !== undefined ? Math.max(startSlot, graduation.softStart) : startSlot;
+        return this.findGap(bus, preferredStart, durationSlots);
     }
 
     static findGap(bus: BusBar, startSlot: number, duration: number): number {
@@ -117,12 +117,12 @@ export class MsaGraphClient implements IBusRepository {
       }
   }
 
-  public async getAccessToken(): Promise<string> {
+  public async getAccessToken(silent: boolean = false): Promise<string> {
     try {
         const forceDialog = localStorage.getItem('force_dialog_auth');
         if (forceDialog === 'true') {
             console.warn("[Core] force_dialog_auth flag is set. Bypassing cached tokens.");
-            return await globalGetAccessToken();
+            return await globalGetAccessToken(silent);
         }
     } catch (e) {}
 
@@ -167,7 +167,7 @@ export class MsaGraphClient implements IBusRepository {
         // ignore
     }
     
-    return await globalGetAccessToken();
+    return await globalGetAccessToken(silent);
   }
 
   public async getBusForDate(dateStr: string): Promise<BusState> {

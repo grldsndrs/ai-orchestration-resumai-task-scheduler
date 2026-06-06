@@ -12,6 +12,15 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import os from 'os';
 import * as Dispatcher from './dispatcher.js';
+import { 
+    buildTechnicalInterviewerPrompt, 
+    TECHNICAL_INTERVIWER_SCHEMA,
+    buildTechnicalEditorPrompt,
+    TECHNICAL_EDITOR_SCHEMA,
+    SYSTEM_INSTRUCTION_MENTOR,
+    buildDecomposeTaskPrompt,
+    DEFAULT_AI_SYSTEM_PROMPT
+} from './prompts.js';
 
 const execAsync = util.promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
@@ -38,8 +47,8 @@ try {
 
 
 
-console.log(`[Server] 🔐 API_KEY Present: ${!!process.env.API_KEY ? 'Yes (Loaded)' : 'NO (Gemini Disabled)'}`);
-console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${!!process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
+console.log(`[Server] 🔐 API_KEY Present: ${process.env.API_KEY ? 'Yes (Loaded)' : 'NO (Gemini Disabled)'}`);
+console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
 console.log(`[Server] 🚀 STARTUP: v13.7.6-PATCH-1 (Fixing GitHub Models Routing & Quota)`);
 
 const app = express();
@@ -209,7 +218,7 @@ app.post('/api/process', async (req, res) => {
 
                     // Configure messages array
                     let gptMessages = [];
-                    const sysContent = envelope.config?.systemInstruction || 'You are a helpful assistant. Output strictly in JSON if requested.';
+                    const sysContent = envelope.config?.systemInstruction || DEFAULT_AI_SYSTEM_PROMPT;
                     gptMessages.push({ role: 'system', content: sysContent });
                     gptMessages.push({ role: 'user', content: `CURRENT REPOSITORY CONTEXT:\n${repoContext}\nCURRENT STACKEXCHANGE CONTEXT:\n${stackExchangeContext}\n\n${finalPrompt}` });
 
@@ -631,36 +640,10 @@ app.post('/api/stackexchange/decompose', async (req, res) => {
     else if (!isOnResume && !hasEvidence) stage = 4;
 
     // 2. Build Prompt based on Stage
-    let systemInstruction = `You are an expert technical instructor and career coach.`;
-    let stageInstructions = "";
-
-    if (stage === 1) {
-      stageInstructions = `STAGE 1 (Reinforce): The user already has this skill on their resume AND has proven evidence. 
-      Do NOT review the same material. Instead, locate or invent a scenario where this same underlying skill appears in a completely NEW context (different domain, genre, or application). The goal is skill transfer and contextual flexibility.`;
-    } else if (stage === 2) {
-      stageInstructions = `STAGE 2 (Generate Artifact): The user claims this skill but lacks evidence. 
-      Surface a real, highly relevant, and challenging problem that meaningfully exercises this skill. The goal is for the user to solve it so they can contribute a real answer as verifiable evidence.`;
-    } else if (stage === 3) {
-      stageInstructions = `STAGE 3 (Surface Hidden Competence): The user has proven evidence but it's not on their resume. 
-      Enter "rapid-fire" mode. Identify a sequence of 2-3 quick, meaningful questions the user can answer to add incremental value to existing discussions, building cumulative credibility. Also, ask them to summarize the business value of their past work.`;
-    } else if (stage === 4) {
-      stageInstructions = `STAGE 4 (Build Foundation): The user does not claim this skill and has no evidence. 
-      Identify a progression of real questions that incrementally build prerequisite skills. These smaller competencies should converge into a new, coherent skill class.`;
-    } else {
-      stageInstructions = `STAGE 5 (Expand Domain): This skill is outside the user's current domain. 
-      Locate genuinely basic questions within this new domain and actively guide the user through constructing a real, relevant, and nuanced answer. Emphasize meaningful participation from the start.`;
-    }
-
-    let evidenceContext = hasEvidence ? `\n\nUSER'S PAST EVIDENCE:\n${evidenceHits.map(h => `[Source: ${h.metadata.source || h.metadata.site || 'unknown'}]\n${h.metadata.rawText || h.text}`).join('\n\n')}` : "";
-
-    const prompt = `
-${stageInstructions}
-
-Given the following technical topic related to the skill "${skillTag}", break it down into 2 to 6 minimal, atomic micro-tasks required for a correct solution, tailored to the Stage instructions above.
-Output strictly as a JSON array of strings.${evidenceContext}
-
-TOPIC/QUESTION:
-${questionBody}`;
+    let systemInstruction = SYSTEM_INSTRUCTION_MENTOR;
+    
+    let evidenceHitsText = hasEvidence ? evidenceHits.map(h => `[Source: ${h.metadata.source || h.metadata.site || 'unknown'}]\n${h.metadata.rawText || h.text}`).join('\n\n') : "";
+    const prompt = buildDecomposeTaskPrompt(stage, skillTag, hasEvidence, evidenceHitsText) + questionBody;
 
     const response = await fetch('https://models.inference.ai.azure.com/chat/completions', {
       method: 'POST',
@@ -695,14 +678,7 @@ app.post('/api/stackexchange/reverse-prompt', async (req, res) => {
   if (!process.env.GITHUB_TOKEN) return res.status(500).json({ error: "MISSING_GITHUB_TOKEN" });
 
   try {
-    const prompt = `You are an expert technical interviewer.
-Generate a short, targeted prompt asking the user to explain or solve the following micro-task in their own words.
-Keep in mind the user is at STAGE ${stage} for this skill.
-Also provide a brief grading rubric.
-Output strictly as JSON: { "prompt": "...", "rubric": ["...", "..."] }
-
-MICRO-TASK: ${microTask}
-SKILL: ${skillTag}`;
+    const prompt = buildTechnicalInterviewerPrompt(microTask, skillTag, stage);
 
     const response = await fetch('https://models.inference.ai.azure.com/chat/completions', {
       method: 'POST',
@@ -731,15 +707,7 @@ app.post('/api/stackexchange/critique', async (req, res) => {
   if (!process.env.GITHUB_TOKEN) return res.status(500).json({ error: "MISSING_GITHUB_TOKEN" });
 
   try {
-    const prompt = `You are an expert technical editor.
-Evaluate the user's answer to the micro-task based on the rubric.
-Return an edited draft that improves clarity, correctness, and concision while preserving the user's voice.
-Provide a one-line rationale for your edits.
-Output strictly as JSON: { "editedDraft": "...", "rationale": "..." }
-
-MICRO-TASK: ${microTask}
-RUBRIC: ${JSON.stringify(rubric)}
-USER ANSWER: ${userAnswer}`;
+    const prompt = buildTechnicalEditorPrompt(microTask, rubric, userAnswer);
 
     const response = await fetch('https://models.inference.ai.azure.com/chat/completions', {
       method: 'POST',

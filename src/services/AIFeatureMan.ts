@@ -1,6 +1,26 @@
 
 import { Type, ThinkingLevel } from "@google/genai";
 import { JobMarketAnalysis, SpinResult, ResurrectionResult, AdversaryResult } from '../engine/types';
+import { 
+    buildSummarizeItemPrompt,
+    buildConnectContextDotsPrompt,
+    buildValidateJobViabilityPrompt,
+    buildNetworkingForensicsPrompt,
+    buildChatForensicsPrompt,
+    buildChatResponsePrompt,
+    buildNetworkingStrategyPrompt,
+    buildMarketForensicsPrompt,
+    buildDebateStrategyPrompt,
+    buildProjectAnalysisPrompt,
+    buildResurrectionPrompt,
+    buildDrillPlanPrompt,
+    buildDecomposeSkillPrompt,
+    buildReversePromptPrompt,
+    buildCritiqueAnswerPrompt,
+    buildOrchestrateWorkflowPrompt,
+    buildPersonaResponsePrompt,
+    buildOptimizeStrategyPrompt
+} from '../prompts';
 import Distributor from './Distributor';
 import { RoutingService } from './RoutingService';
 
@@ -26,6 +46,48 @@ export class AIFeatureMan {
       return this.quota;
   }
 
+  public async summarizeItemContext(subject: string, sender: string, bodyContent: string, attachments: any[]): Promise<string> {
+      const prompt = buildSummarizeItemPrompt(subject, sender, bodyContent, attachments);
+
+        let result;
+        try {
+            result = await this.callDistributor('SUMMARIZE_CONTEXT', prompt, null);
+        } catch(e) {
+            console.error("Distributor failed", e);
+            return "Failed to summarize Context.";
+        }
+        
+        if (result && result.text) {
+            return result.text;
+        } else if (result && result.response) {
+            return result.response;
+        } else if (typeof result === 'string') {
+            return result;
+        }
+        return "Failed to summarize Context.";
+  }
+
+  public async connectContextDots(subject: string, type: string, pastedSummary: string): Promise<string> {
+      const prompt = buildConnectContextDotsPrompt(subject, type, pastedSummary);
+
+        let result;
+        try {
+            result = await this.callDistributor('CONNECT_DOTS', prompt, null);
+        } catch(e) {
+            console.error("Distributor failed", e);
+            return "Failed to connect context dots.";
+        }
+        
+        if (result && result.text) {
+            return result.text;
+        } else if (result && result.response) {
+            return result.response;
+        } else if (typeof result === 'string') {
+            return result;
+        }
+        return "Failed to connect context dots.";
+  }
+
   public async callDistributor(action: string, prompt: string | any, schema?: any, priority: 'NORMAL'|'CRITICAL' = 'NORMAL'): Promise<any> {
       // --- UNIFIED PIPELINE ---
       console.log(`[AIFeatureMan] Handing off ${action} to Distributor...`);
@@ -34,8 +96,8 @@ export class AIFeatureMan {
           let finalPrompt = prompt;
           let textForSystem = typeof prompt === 'string' ? prompt : (prompt.text || '');
           
-          if (textForSystem && action !== 'EMBEDDING' && action !== 'CODE') {
-              const systemInstructions = await RoutingService.getSystemInstructions('GEMINI');
+          if (textForSystem && action !== 'EMBEDDING' && action !== 'CODE' && action !== 'SUMMARIZE_CONTEXT' && action !== 'CONNECT_DOTS') {
+              const systemInstructions = await RoutingService.getSystemInstructions('GEMINI', action);
               const mergedText = `${systemInstructions}\n\n${textForSystem}`;
               
               if (typeof prompt === 'string') {
@@ -160,20 +222,7 @@ export class AIFeatureMan {
   // --- SEMANTIC WRAPPERS ---
 
   async validateJobViability(jobDescription: string): Promise<any> {
-      const prompt = `
-      ROLE: Senior Talent Acquisition Specialist.
-      TASK: Perform a rapid, high-level viability check on this job description.
-      
-      REQUIREMENTS:
-      1. Quickly assess if this is a legitimate opportunity or a "ghost job" (fake listing).
-      2. Provide a viability score (0-100) based on role clarity, realistic requirements, and company transparency.
-      3. Give a concise, one-sentence reason for your verdict.
-      
-      JOB DESCRIPTION:
-      ${jobDescription.substring(0, 2000)}
-      
-      OUTPUT: JSON Schema.
-      `;
+      const prompt = buildValidateJobViabilityPrompt(jobDescription);
       
       return this.callDistributor('QUICK_ANALYSIS', prompt, {
          type: Type.OBJECT,
@@ -187,21 +236,7 @@ export class AIFeatureMan {
   
   async performNetworkingForensics(targetProfile: string): Promise<any> {
       const ragContext = await RoutingService.getRagContext(targetProfile);
-      const prompt = `
-      [SYSTEM: CLINICAL_JSON_ONLY]: You are strictly forbidden from "thinking out loud" or echoing internal reasoning into the output. You MUST output ONLY valid JSON.
-      ROLE: Expert Strategic Networker.
-      TASK: Analyze this target profile, invite message, or chat transcript and draw connections to the user's documented background (eRAG).
-      
-      REQUIREMENTS:
-      1. Analyze what the target person is trying to achieve based on their profile or messages.
-      2. If this is a chat transcript, identify any direct questions asked of the user.
-      3. Draw concrete connections between the user's documented skills/background and the target's needs or questions.
-      4. Identify potential pain points the target might be facing.
-      5. Analyze their writing style (tone, vocabulary, complexity) and assess their likely skill level/seniority.
-      
-      TARGET DATA:
-      ${targetProfile.substring(0, 5000)}
-      `;
+      const prompt = buildNetworkingForensicsPrompt(targetProfile);
       return this.callDistributor('QUICK_ANALYSIS', { lowLatency: prompt, highFidelity: prompt, ragContext }, {
           type: Type.OBJECT,
           properties: {
@@ -217,23 +252,7 @@ export class AIFeatureMan {
 
   async performChatForensics(transcript: string): Promise<any> {
       const ragContext = await RoutingService.getRagContext(transcript);
-      const prompt = `
-      [SYSTEM: CLINICAL_JSON_ONLY]: You are strictly forbidden from "thinking out loud" or echoing internal reasoning into the output. You MUST output ONLY valid JSON.
-      ROLE: Expert Communications Analyzer.
-      TASK: Analyze this chat transcript, extract key questions and topics, and build a glossary of jargon, ideas, and concepts found in the chat.
-      
-      REQUIREMENTS:
-      1. Identify the core topics discussed in the transcript.
-      2. Extract any direct questions or implied needs directed at the user.
-      3. Determine the tone and sentiment of the conversation.
-      4. Provide a brief summary of the state of the conversation.
-      5. Analyze their writing style (tone, vocabulary, complexity) and assess their likely skill level/seniority.
-      6. Create a Glossary of any technical jargon, concepts, or ideas mentioned in the chat.
-         Explain these in layman's terms AND apply analogies grounded in the provided eRAG context (e.g. theory or tech the user already knows).
-      
-      CHAT TRANSCRIPT:
-      ${transcript.substring(0, 5000)}
-      `;
+      const prompt = buildChatForensicsPrompt(transcript);
       return this.callDistributor('QUICK_ANALYSIS', { lowLatency: prompt, highFidelity: prompt, ragContext }, {
           type: Type.OBJECT,
           properties: {
@@ -262,26 +281,7 @@ export class AIFeatureMan {
       const queryContext = userDirectives ? userDirectives : transcript;
       const ragContext = await RoutingService.getRagContext(queryContext, true);
       
-      const prompt = `
-      [SYSTEM: CLINICAL_JSON_ONLY]: You are strictly forbidden from "thinking out loud" or echoing internal reasoning into the output. You MUST output ONLY valid JSON.
-      ROLE: Strategic Communications Ghostwriter.
-      TASK: Generate a precise, context-aware reply to an ongoing chat transcript.
-      
-      REQUIREMENTS:
-      1. Use the "user directives" to guide the response (e.g. answers to questions, key points to make).
-      2. Match the conversational tone analyzed from the transcript, but HEAVILY reference the RAG context to adopt the user's exact writing styles, persona, and skill level.
-      3. Ensure the drafts match the 'Skill Level' (e.g., Junior vs Senior) identified in forensics.
-      4. Structure the draft naturally for a chat medium (Slack, Teams, LinkedIn message) - short, direct, no formal email signatures.
-      5. Create 2-3 different draft options (e.g. one concise/direct, one more detailed, one deferring).
-      6. Include a "Copilot Brief" if the user wants to use Copilot to further refine the chat response.
-      7. STRICT GROUNDING: Ensure any claims or answers are grounded in the user's RAG context if applicable. Use the generated glossary concepts if appropriate.
-      
-      CHAT TRANSCRIPT: ${transcript.substring(0, 3000)}
-      FORENSICS / GLOSSARY: ${JSON.stringify(forensics).substring(0, 2500)}
-      USER DIRECTIVES: ${userDirectives}
-      
-      OUTPUT: JSON Schema.
-      `;
+      const prompt = buildChatResponsePrompt(transcript, forensics, userDirectives);
       
       return this.callDistributor('QUICK_ANALYSIS', { lowLatency: prompt, highFidelity: prompt, ragContext }, {
           required: ["drafts", "strategy"],
@@ -322,22 +322,7 @@ export class AIFeatureMan {
           modeSpecificReq = "2. Disguise this pitch within a concise response thanking the inviter and inquiring what prompted the invite (e.g., projects or questions).";
       }
 
-      const prompt = `
-      [SYSTEM: CLINICAL_JSON_ONLY]: You are strictly forbidden from "thinking out loud" or echoing internal reasoning into the output. You MUST output ONLY valid JSON.
-      ROLE: Elite Career Spin Doctor and Strategic Communicator.
-      TASK: Generate a narrative strategy and professional outreach/response for networking.
-      
-      REQUIREMENTS:
-      1. Refine the user's "layman terms" idea into a compelling, professionally appealing description.
-      ${modeSpecificReq}
-      3. Structure the output EXACTLY like the Debate Strategy (SpinResult), providing the same narrative angles and Copilot Brief for easy pasting into LinkedIn or Email.
-      
-      TARGET PROFILE: ${targetProfile.substring(0, 3000)}
-      FORENSICS / PAIN POINTS: ${JSON.stringify(forensics).substring(0, 1500)}
-      USER'S IDEA (Layman Terms): ${userIdea}
-      
-      OUTPUT: JSON Schema (SpinResult format).
-      `;
+      const prompt = buildNetworkingStrategyPrompt(targetProfile, forensics, userIdea, modeSpecificReq);
       
       return this.callDistributor('DEEP_REASONING', { lowLatency: prompt, highFidelity: prompt, ragContext }, {
           required: ["strategy", "trajectory", "emailStructure"],
@@ -407,20 +392,7 @@ export class AIFeatureMan {
   }
 
   async performResurrection(legacyCode: string): Promise<any> {
-    const prompt = `
-    ROLE: Senior Software Architect and Legacy Systems Expert.
-    TASK: Perform a deep decay analysis of the provided legacy code.
-    
-    REQUIREMENTS:
-    1. Assess the "Health Score" (0-100) based on modernization potential.
-    2. Identify specific technical issues (e.g., outdated patterns, security risks).
-    3. Determine the overall complexity of modernization.
-    
-    LEGACY CODE:
-    ${legacyCode.substring(0, 5000)}
-    
-    OUTPUT: JSON Schema { score: number, issues: string[], complexity: string }
-    `;
+    const prompt = buildResurrectionPrompt(legacyCode);
     
     return this.callDistributor('RESURRECT_PROJECT', prompt, {
         type: Type.OBJECT,
@@ -434,24 +406,7 @@ export class AIFeatureMan {
 
   async performMarketForensics(jobDescription: string): Promise<JobMarketAnalysis> {
       const ragContext = await RoutingService.getRagContext(jobDescription);
-      const prompt = `
-      [SYSTEM: CLINICAL_JSON_ONLY]: You are strictly forbidden from "thinking out loud" or echoing internal reasoning into the output. You MUST output ONLY valid JSON.
-      ROLE: Expert Technical Recruiter, Market Analyst, and Form Specialist.
-      TASK: Perform a deep forensic analysis of the provided content (Job Description, Survey Page, or Application Form).
-      
-      REQUIREMENTS:
-      1. Identify the purpose of the content (e.g., Role Description, Profile Setup, Assessment Questions).
-      2. If it's a Job Description: Identify if this is a "ghost job", extract sentiment, keywords, and company profile.
-      3. If it's a Survey/Form: Extract key questions, instructions, or fields that the user needs to address.
-      4. Provide a critical, unvarnished critique of the content's viability and potential red flags.
-      5. Generate a "Copilot Brief" designed to help the user use Outlook's "Draft with Copilot" feature.
-      6. Generate a "Survey Assistant Prompt" (inside copilotBrief) that can be used by an AI to help the user fill out this specific page based on their background.
-      7. Output strictly in JSON format.
-      8. STRICT GROUNDING: Any suggested drafts, prompts, or briefs must draw EXCLUSIVELY from the user's documented skill set and pre-skill evidence (eRAG). The user must be able to explain all references on the spot using fundamental concepts they have personally mapped. Do not hallucinate experience.
-      
-      CONTENT:
-      ${jobDescription.substring(0, 10000)}
-      `;
+      const prompt = buildMarketForensicsPrompt(jobDescription);
       
       return this.callDistributor('QUICK_ANALYSIS', { lowLatency: prompt, highFidelity: prompt, ragContext }, {
          type: Type.OBJECT,
@@ -503,33 +458,7 @@ PROJECT CONTEXT & AVAILABLE ASSETS:
           `.trim();
       }
       
-      const prompt = `
-      [SYSTEM: CLINICAL_JSON_ONLY]: You are strictly forbidden from "thinking out loud" or echoing internal reasoning into the output. You MUST output ONLY valid JSON.
-      ROLE: Elite Career Spin Doctor and Product Strategist.
-      TASK: Generate a narrative strategy to bridge the candidate's history with the target JD.
-      REQUIREMENTS:
-      1. Create a structured email response broken into specific psychological components.
-      2. Create 3 distinct "OneNote" page drafts representing different angles/personas.
-      3. The PROJECT CONTEXT describes an existing, simple, useful project from the user's RAG context that demonstrates their skills. Do not invent new projects.
-      4. Clearly articulate the *pain point* this project addressed.
-      5. Weave a narrative showing how the candidate's past atomic skills (from their actual GitHub/VSO repos and StackExchange answers) uniquely qualify them for the employer.
-      6. NEW: Generate a "Copilot Brief" for the final drafting stage.
-         - Include a high-fidelity prompt for Copilot to draft the final email or response based on this strategy.
-         - The prompt should be written so that the user can paste it into Copilot to get a near-perfect draft.
-         - List key narrative hooks and key facts to emphasize.
-         - Suggest 2 specific draft titles.
-      7. STRICT GROUNDING: Every nuance and adjustment in the narrative must be exclusively based on the user's actual skill set and pre-skill evidence (eRAG). Reference fundamental concepts and theories the user has personally compiled. Do not add unexplainable details. The user must be able to confidently answer questions purely from their existing knowledge map.
-      
-      JOB DESCRIPTION:
-      ${jobDescription.substring(0, 3000)}
-      
-      MARKET ANALYSIS:
-      ${JSON.stringify(analysis).substring(0, 1500)}
-      
-      ${contextStr}
-      
-      OUTPUT: JSON Schema (SpinResult).
-      `;
+      const prompt = buildDebateStrategyPrompt(jobDescription, contextStr);
       
       return this.callDistributor('DEEP_REASONING', { lowLatency: prompt, highFidelity: prompt, ragContext: await RoutingService.getRagContext(jobDescription) }, {
           required: ["strategy", "trajectory", "emailStructure"],
@@ -599,23 +528,7 @@ PROJECT CONTEXT & AVAILABLE ASSETS:
   }
 
   async generateDrillPlan(jobDescription: string, marketAnalysis: JobMarketAnalysis): Promise<any> {
-      const prompt = `
-      ROLE: Expert Technical Instructor and Curriculum Designer.
-      TASK: Generate a strategic drill plan to prepare the candidate for the role.
-      
-      REQUIREMENTS:
-      1. Extract and rank skills using LLM based on Job Description and Market Analysis.
-      2. Categorize each skill by its current stage (1-5).
-      3. Assemble a coherent sequence of 2 to 4 micro-tasks or questions for the top 3 critical skills.
-      
-      JOB DESCRIPTION:
-      ${jobDescription.substring(0, 3000)}
-      
-      MARKET ANALYSIS:
-      ${JSON.stringify(marketAnalysis).substring(0, 2000)}
-      
-      OUTPUT: JSON Schema.
-      `;
+      const prompt = buildDrillPlanPrompt(jobDescription, marketAnalysis);
 
       const result = await this.callDistributor('QUICK_ANALYSIS', prompt, {
           type: Type.OBJECT,
@@ -641,13 +554,7 @@ PROJECT CONTEXT & AVAILABLE ASSETS:
   }
 
   async decomposeSkill(skillTag: string, isOnResume: boolean): Promise<any> {
-      const prompt = `
-      ROLE: Technical Skill Assessor.
-      TASK: Decompose the skill "${skillTag}" into its current stage (1-5) and actionable tasks.
-      CONTEXT: The candidate ${isOnResume ? "claims" : "does not claim"} this skill on their resume.
-      
-      OUTPUT: JSON Schema.
-      `;
+      const prompt = buildDecomposeSkillPrompt(skillTag, isOnResume);
 
       const result = await this.callDistributor('QUICK_ANALYSIS', prompt, {
           type: Type.OBJECT,
@@ -660,15 +567,23 @@ PROJECT CONTEXT & AVAILABLE ASSETS:
       return { status: 'SUCCESS', ...result };
   }
 
+  public async scheduleDrillTask(accessToken: string, title: string, body: string, stage: number, skill: string): Promise<any> {
+      const response = await fetch('/api/tasks/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accessToken,
+          title,
+          body,
+          categories: ['Skill Drill', `Stage ${stage}`],
+          customProperties: { skill, stage }
+        })
+      });
+      return response.json();
+  }
+
   async generateReversePrompt(task: string): Promise<any> {
-      const prompt = `
-      ROLE: Socratic Interviewer.
-      TASK: Generate a "Reverse Prompt" for the task: "${task}".
-      A Reverse Prompt is a prompt that the user must answer to demonstrate their understanding.
-      Also provide a rubric for evaluation.
-      
-      OUTPUT: JSON Schema.
-      `;
+      const prompt = buildReversePromptPrompt(task);
 
       const result = await this.callDistributor('QUICK_ANALYSIS', prompt, {
           type: Type.OBJECT,
@@ -682,17 +597,7 @@ PROJECT CONTEXT & AVAILABLE ASSETS:
   }
 
   async critiqueAnswer(task: string, userAnswer: string): Promise<any> {
-      const prompt = `
-      ROLE: Harsh Technical Critic.
-      TASK: Critique the user's answer to the task: "${task}".
-      User Answer: "${userAnswer}"
-      
-      REQUIREMENTS:
-      1. Provide an edited, high-quality version of the draft.
-      2. Provide a rationale for the changes.
-      
-      OUTPUT: JSON Schema.
-      `;
+      const prompt = buildCritiqueAnswerPrompt(task, userAnswer);
 
       const result = await this.callDistributor('QUICK_ANALYSIS', prompt, {
           type: Type.OBJECT,
@@ -706,12 +611,7 @@ PROJECT CONTEXT & AVAILABLE ASSETS:
   }
 
   async generatePersonaResponse(persona: string, context: string): Promise<any> {
-      const prompt = `
-      ROLE: ${persona}.
-      TASK: Generate a response based on the context: "${context}".
-      
-      OUTPUT: JSON Schema.
-      `;
+      const prompt = buildPersonaResponsePrompt(persona, context);
 
       const result = await this.callDistributor('QUICK_ANALYSIS', prompt, {
           type: Type.OBJECT,
@@ -724,20 +624,7 @@ PROJECT CONTEXT & AVAILABLE ASSETS:
   }
 
   async performProjectAnalysis(projectText: string, attachments: any[] = []): Promise<any> {
-      const promptText = `
-      [SYSTEM: CLINICAL_JSON_ONLY]: You are strictly forbidden from "thinking out loud" or echoing internal reasoning into the output. You MUST output ONLY valid JSON.
-      ROLE: Expert Project Manager and Technical Lead.
-      TASK: Analyze this project/task and provide a high-level execution plan.
-      
-      REQUIREMENTS:
-      1. Provide a high-level execution plan.
-      2. STRICT GROUNDING: Explain the execution plan strictly in terms of the pre-skills and related materials in the user's RAG and eRAG context. The user must be able to inherently understand and explain the nuances of the plan based on their factual skill set and fundamental maps.
-      
-      PROJECT TEXT:
-      ${projectText.substring(0, 5000)}
-      
-      OUTPUT: JSON Schema.
-      `;
+      const promptText = buildProjectAnalysisPrompt(projectText);
 
       let promptPayload: any = promptText;
       if (attachments && attachments.length > 0) {
@@ -766,25 +653,7 @@ PROJECT CONTEXT & AVAILABLE ASSETS:
       const damages = report.filter(r => r.status !== 'SURVIVED').map(r => `${r.adversary}: ${r.damageReport}`).join('\n');
       
       // We append a specialized tag so the Gatekeeper can intercept it
-      const prompt = `
-      ROLE: Strategy Optimizer.
-      TASK: Repair a career strategy that failed adversarial simulation.
-      
-      CURRENT STRATEGY:
-      ${JSON.stringify(currentStrategy).substring(0, 2000)}
-      
-      GAUNTLET DAMAGE REPORT:
-      ${damages}
-      
-      INSTRUCTION:
-      1. Analyze the damage report.
-      2. Rewrite the email structure and narrative to address the specific failures.
-      3. Add 'iteration' count (increment current) and 'optimizationNotes'.
-      4. NEW: Update the "Copilot Brief" to reflect the optimized strategy.
-      5. STRICT GROUNDING: Maintain absolute grounding in the user's actual documented skill set and pre-skill evidence (eRAG). Do not include any claims or technical references that the user cannot explain on the spot using their mapped fundamental concepts.
-      
-      [TAG: OPTIMIZE_STRATEGY]
-      `;
+      const prompt = buildOptimizeStrategyPrompt(currentStrategy, damages);
 
       return this.callDistributor('DEEP_REASONING', prompt, {
           required: ["strategy", "trajectory", "emailStructure"],
@@ -856,24 +725,7 @@ PROJECT CONTEXT & AVAILABLE ASSETS:
   }
 
   async orchestrateWorkflow(emailContext: any, currentAnalysis: any): Promise<any> {
-    const prompt = `
-    ROLE: Nexus Orchestrator (Senior Engineering Manager & Career Strategist).
-    TASK: Review the generated career strategy against the original job requirements and context.
-    
-    REQUIREMENTS:
-    1. Evaluate if the proposed strategy effectively bridges the candidate's skills with the job's pain points.
-    2. Determine if the narrative is compelling, authentic, and free of generic buzzwords.
-    3. If the strategy is strong, return "APPROVED" with strategic advice for execution.
-    4. If the strategy is weak, generic, or misses the mark, return "REVISE" and provide specific validation flags (e.g., "Missed the requirement for distributed systems", "Tone is too arrogant").
-    
-    INPUT ARTIFACT (Email/Strategy Draft): 
-    ${JSON.stringify(emailContext).substring(0, 3000)}
-    
-    MARKET ANALYSIS & REQUIREMENTS: 
-    ${JSON.stringify(currentAnalysis).substring(0, 3000)}
-    
-    OUTPUT JSON: { status: "APPROVED"|"REVISE", strategicAdvice: string, validationFlags: string[] }
-    `;
+    const prompt = buildOrchestrateWorkflowPrompt(emailContext, currentAnalysis);
 
     // Note: Orchestration is high-level reasoning but often doesn't require "Deep Thinking" budget.
     // Using QUICK_ANALYSIS to save thinking quota for Strategy/SpinDoctor.

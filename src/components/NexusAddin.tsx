@@ -3,20 +3,22 @@ import {
     Mail, Calendar, Edit3, Briefcase, Circle, XCircle, 
     GitBranch, Settings, Database, Brain, Play, CheckSquare, Square, 
     ChevronDown, UploadCloud, FileText, Bot, Zap, ShieldCheck, RefreshCw,
-    Target, Rocket, Gauge, Activity, AlertCircle, CheckCircle2, ExternalLink, Users
+    Target, Target as GoalIcon, Rocket, Gauge, Activity, AlertCircle, CheckCircle2, ExternalLink, Users, Network, Clock, Paperclip, Loader2, Printer
 } from 'lucide-react';
 import clsx from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import ChatPanel from './ChatPanel';
 import JasForm from './JasForm';
 import NetworkingForm from './NetworkingForm';
 import { AIFeatureMan } from '../services/AIFeatureMan';
 import CommandCenter from './CommandCenter';
+import { showManualActionDialog } from '../utils/routeM';
 
 function cn(...inputs: (string | undefined | null | false)[]) {
     return twMerge(clsx(inputs));
 }
 
-type AddinTab = 'context' | 'ado' | 'command' | 'settings';
+type AddinTab = 'context' | 'ado' | 'command' | 'settings' | 'chat' | 'lineage';
 type OutlookContext = 'email_job' | 'calendar_foci' | 'compose_email';
 
 const handle401Response = (res: Response) => {
@@ -60,12 +62,6 @@ export default function NexusAddin({
     const [bootstrapMessage, setBootstrapMessage] = useState('');
     const [workflowMode, setWorkflowMode] = useState<'idle' | 'job_search' | 'projects' | 'project_resurrection'>('idle');
     const [isTagging, setIsTagging] = useState(false);
-    const [manualPrompt, setManualPrompt] = useState<string | null>(null);
-    const [manualActionType, setManualActionType] = useState<string | null>(null);
-    const [manualActionCategory, setManualActionCategory] = useState<string | null>(null);
-    const [manualActionText, setManualActionText] = useState<string | null>(null);
-    const [isCopied, setIsCopied] = useState(false);
-    const [manualError, setManualError] = useState<string | null>(null);
     const [workflowEmails, setWorkflowEmails] = useState<any[]>([]);
     const [isLoadingEmails, setIsLoadingEmails] = useState(false);
     const [activities, setActivities] = useState<any[]>([]);
@@ -78,6 +74,123 @@ export default function NexusAddin({
     const [mailboxVersion, setMailboxVersion] = useState<string | null>(null);
     const [hostInfo, setHostInfo] = useState<any>(null);
     const [emailBodyString, setEmailBodyString] = useState<string>('');
+
+    // Lineage State
+    const [lineageSubject, setLineageSubject] = useState('');
+    const [lineageSender, setLineageSender] = useState('');
+    const [lineageDate, setLineageDate] = useState<Date | null>(null);
+    const [lineageAttachments, setLineageAttachments] = useState<any[]>([]);
+    const [lineageData, setLineageData] = useState<{ goal: string, task: string, priority: string, summary?: string, isLoadingSummary?: boolean }>({
+        goal: 'Strategic Initiative',
+        task: 'General Alignment',
+        priority: 'MEDIUM'
+    });
+
+    const [pastedSummary, setPastedSummary] = useState<string>('');
+    
+    // Disabled the auto-summarize feature to avoid quota waste and duplication of Copilot features.
+    // The user will instead paste a Copilot block to trigger connect-the-dots.
+    /*
+    useEffect(() => {
+        if (emailBodyString && !lineageData.summary && !lineageData.isLoadingSummary) {
+            setLineageData(prev => ({ ...prev, isLoadingSummary: true }));
+            AIFeatureMan.getInstance().summarizeItemContext(
+                lineageSubject, 
+                lineageSender, 
+                emailBodyString, 
+                lineageAttachments
+            ).then(summary => {
+                setLineageData(prev => ({ ...prev, summary, isLoadingSummary: false }));
+            }).catch(e => {
+                console.error("Failed to summarize body", e);
+                setLineageData(prev => ({ ...prev, summary: "Summary generation failed.", isLoadingSummary: false }));
+            });
+        }
+    }, [emailBodyString]);
+    */
+
+    const handleConnectDots = () => {
+        if (!pastedSummary) return;
+        setLineageData(prev => ({ ...prev, isLoadingSummary: true }));
+        AIFeatureMan.getInstance().connectContextDots(
+            lineageSubject, 
+            'Item Context', 
+            pastedSummary
+        ).then(summary => {
+            setLineageData(prev => ({ ...prev, summary, isLoadingSummary: false }));
+        }).catch(e => {
+            console.error("Failed to connect dots", e);
+            setLineageData(prev => ({ ...prev, summary: "Failed to connect dots.", isLoadingSummary: false }));
+        });
+    };
+
+    useEffect(() => {
+        // Mock or real Office setup for lineage
+        if (typeof Office !== 'undefined' && Office.context && Office.context.mailbox) {
+            const item = Office.context.mailbox.item;
+            if (item) {
+                if (item.subject) {
+                    if (typeof item.subject.getAsync === 'function') {
+                        item.subject.getAsync((res: any) => { 
+                            if (res.status === Office.AsyncResultStatus.Succeeded) {
+                                setLineageSubject(res.value);
+                                setLineageData(prev => ({ ...prev, task: res.value.replace(/\[.*\]\s*/, '') }));
+                            }
+                        });
+                    } else if (typeof item.subject === 'string') {
+                        setLineageSubject(item.subject);
+                        setLineageData(prev => ({ ...prev, task: item.subject.replace(/\[.*\]\s*/, '') }));
+                    }
+                }
+
+                if (item.from) {
+                    if (typeof item.from.getAsync === 'function') {
+                        item.from.getAsync((res: any) => {
+                            if (res.status === Office.AsyncResultStatus.Succeeded) {
+                                setLineageSender(res.value.emailAddress);
+                            }
+                        });
+                    } else if (item.from.emailAddress) {
+                        setLineageSender(item.from.emailAddress);
+                    }
+                }
+                
+                if (item.dateTimeCreated) {
+                    setLineageDate(item.dateTimeCreated);
+                }
+
+                // Fetch extended metadata from Graph
+                if (item.itemId && graphClient) {
+                    const fetchMeta = async () => {
+                        try {
+                            const restId = Office.context.mailbox.convertToRestId(item.itemId, Office.MailboxEnums.RestVersion.v2_0);
+                            const token = await graphClient.getAccessToken();
+                            if (token) {
+                                const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${restId}?$expand=extensions($filter=id eq 'com.nexus.lineage')`, {
+                                    headers: { Authorization: `Bearer ${token}` }
+                                });
+                                if (res.ok) {
+                                    const data = await res.json();
+                                    if (data.extensions && data.extensions.length > 0) {
+                                        const ext = data.extensions[0];
+                                        setLineageData({
+                                            goal: ext.NexusGoal || 'Strategic Initiative',
+                                            task: ext.NexusTaskParent || 'General Alignment',
+                                            priority: ext.NexusPriority || 'MEDIUM',
+                                            summary: ext.NexusSummary
+                                        });
+                                    }
+                                }
+                            }
+                        } catch (err) {
+                            console.error('Failed to fetch extensions', err);
+                        }
+                    };
+                    fetchMeta();
+                }
+            }
+        }
+    }, [graphClient, activeItem]);
 
     React.useEffect(() => {
         const checkAuth = async () => {
@@ -148,6 +261,38 @@ export default function NexusAddin({
         fetchActivities();
         const interval = setInterval(fetchActivities, 5000);
         return () => clearInterval(interval);
+    }, []);
+
+    React.useEffect(() => {
+        // Keep backend workers alive with fresh token (checks every 5 mins)
+        const keepAliveWorker = async () => {
+            try {
+                const token = await graphClient?.getAccessToken(true);
+                if (token) {
+                    const res = await fetch('/api/worker/start', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ accessToken: token })
+                    });
+                    if (handle401Response(res)) {
+                        setAuthError("Session expired. Please authorize again.");
+                    }
+                }
+            } catch (e) {
+                console.warn("[NexusAddin] Keep-alive token refresh failed:", e);
+            }
+        };
+        // Run once after 1 minute, then every 5 minutes
+        let intervalId: any;
+        const initialTimer = setTimeout(() => {
+            keepAliveWorker();
+            intervalId = setInterval(keepAliveWorker, 300000);
+        }, 60000);
+        
+        return () => {
+            clearTimeout(initialTimer);
+            if (intervalId) clearInterval(intervalId);
+        };
     }, []);
 
     const fetchWorkflowEmails = async (mode: 'job_search' | 'projects' | 'networking' | 'project_resurrection' | 'idle') => {
@@ -221,24 +366,6 @@ export default function NexusAddin({
                 analysis = await AIFeatureMan.getInstance().performNetworkingForensics(text);
             } else {
                 analysis = await AIFeatureMan.getInstance().performProjectAnalysis(text);
-            }
-
-            if (analysis && analysis.instruction === 'DELEGATE_TO_CLIENT') {
-                // Strip out context blocks since Copilot already has the email context
-                let cleanPrompt = analysis.prompt || '';
-                cleanPrompt = cleanPrompt.replace(/JOB DESCRIPTION:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                cleanPrompt = cleanPrompt.replace(/MARKET ANALYSIS:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                cleanPrompt = cleanPrompt.replace(/PROJECT CONTEXT:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                cleanPrompt = cleanPrompt.replace(/TARGET PROFILE \/ MESSAGE:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                
-                setManualPrompt(cleanPrompt.trim());
-                setManualActionType(category === 'MSA: JAS' ? 'MARKET_FORENSICS' : category === 'MSA: Networking' ? 'NETWORKING_FORENSICS' : 'PROJECT_ANALYSIS');
-                setManualActionCategory(category);
-                setManualActionText('');
-                setManualError(null);
-                setIsCopied(false);
-                setIsTagging(false);
-                return;
             }
 
             // Extract the actual analysis payload if it's wrapped (Project Analysis returns { status, analysis })
@@ -381,12 +508,54 @@ export default function NexusAddin({
         if (item) {
             let restId = item.itemId;
             try {
-                if (office.context.mailbox.convertToRestId) {
+                if (item.itemId && office.context.mailbox.convertToRestId) {
                     restId = office.context.mailbox.convertToRestId(item.itemId, office.MailboxEnums.RestVersion.v2_0);
                 }
             } catch (e) {
                 console.warn("Could not convert to REST ID:", e);
             }
+
+            setEmailBodyString('');
+            let bodyText = '';
+            if (item.body && item.body.getAsync) {
+                bodyText = await new Promise<string>((resolve) => {
+                    item.body.getAsync(office.CoercionType.Text, (result: any) => {
+                        if (result.status === office.AsyncResultStatus.Succeeded) {
+                            setEmailBodyString(result.value);
+                            resolve(result.value);
+                        } else {
+                            resolve('');
+                        }
+                    });
+                });
+            }
+
+            let attachmentsList: any[] = [];
+            if (item.getAttachmentsAsync) {
+                attachmentsList = await new Promise<any[]>((resolve) => {
+                    item.getAttachmentsAsync((result: any) => {
+                        if (result.status === office.AsyncResultStatus.Succeeded) {
+                            resolve(result.value.map((a: any) => ({
+                                id: a.id,
+                                name: a.name,
+                                contentType: a.contentType,
+                                size: a.size
+                            })));
+                        } else {
+                            resolve([]);
+                        }
+                    });
+                });
+            } else if (item.attachments) {
+                attachmentsList = item.attachments.map((a: any) => ({
+                    id: a.id,
+                    name: a.name,
+                    contentType: a.contentType,
+                    size: a.size
+                }));
+            }
+            
+            setLineageAttachments(attachmentsList);
 
             // Push context to backend for Split-Screen Bridge
             fetch('/api/context/sync', {
@@ -395,18 +564,12 @@ export default function NexusAddin({
                 body: JSON.stringify({
                     itemId: restId,
                     subject: item.subject,
-                    sender: item.from?.emailAddress || item.sender?.emailAddress
+                    sender: item.from?.emailAddress || item.sender?.emailAddress,
+                    body: bodyText,
+                    attachments: attachmentsList
                 })
             }).catch(e => console.error("Failed to sync context:", e));
 
-            setEmailBodyString('');
-            if (item.body && item.body.getAsync) {
-                item.body.getAsync(office.CoercionType.Text, (result: any) => {
-                    if (result.status === office.AsyncResultStatus.Succeeded) {
-                        setEmailBodyString(result.value);
-                    }
-                });
-            }
 
             const isCompose = item.itemId === null || item.itemId === undefined;
             if (item.itemType === 'appointment') {
@@ -591,32 +754,6 @@ export default function NexusAddin({
                         });
                     }
 
-                    // Check for pending manual action from Ribbon Command
-                    try {
-                        if (office.context.roamingSettings) {
-                            const pendingActionStr = office.context.roamingSettings.get('nexus_pending_manual_action');
-                            if (pendingActionStr) {
-                                const pendingAction = JSON.parse(pendingActionStr);
-                                
-                                // Strip out context blocks since Copilot already has the email context
-                                let cleanPrompt = pendingAction.prompt || '';
-                                cleanPrompt = cleanPrompt.replace(/JOB DESCRIPTION:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                                cleanPrompt = cleanPrompt.replace(/MARKET ANALYSIS:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                                cleanPrompt = cleanPrompt.replace(/PROJECT CONTEXT:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                                
-                                setManualPrompt(cleanPrompt.trim());
-                                setManualActionType('JSON_ANALYSIS');
-                                setManualActionCategory(pendingAction.category);
-                                
-                                // Clear it
-                                office.context.roamingSettings.remove('nexus_pending_manual_action');
-                                office.context.roamingSettings.saveAsync();
-                            }
-                        }
-                    } catch (e) {
-                        console.error("[NexusAddin] Failed to check roamingSettings for pending action:", e);
-                    }
-
                     // Initial load
                     handleItemChange().catch(e => console.error("Error in initial handleItemChange:", e));
 
@@ -712,30 +849,53 @@ export default function NexusAddin({
             }
 
             if (promptText) {
-                setManualPrompt(promptText);
-                setManualActionType('PERSONA_INJECTION');
-                setManualActionCategory(workflowMode === 'job_search' ? 'MSA: JAS' : 'MSA: Project');
+                try {
+                    const result = await showManualActionDialog(promptText);
+                    // It's a text string, so wrap it
+                    const data = { status: 'SUCCESS', text: result };
+                    
+                    // Save directly to backend
+                    const office = (window as any).Office;
+                    const item = office?.context?.mailbox?.item;
+                    const token = await graphClient?.getAccessToken();
+                    if (!token) {
+                        alert("Auth Token is missing. Please authenticate using the Settings tab.");
+                    }
+                    let restId = item?.itemId;
+                    if (office?.context?.mailbox?.convertToRestId && item?.itemId) {
+                        restId = office.context.mailbox.convertToRestId(item.itemId, office.MailboxEnums.RestVersion.v2_0);
+                    }
+
+                    const res = await fetch('/api/ingest/finalize', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ 
+                            category: workflowMode === 'job_search' ? 'MSA: JAS' : 'MSA: Project',
+                            analysis: data.text,
+                            accessToken: token,
+                            subject: item?.subject || 'Generated Response',
+                            itemId: restId
+                        })
+                    });
+                    handle401Response(res);
+
+                    if (res.ok) {
+                        handleItemChange();
+                        alert("Response generated and saved to pipeline.");
+                    } else {
+                        alert("Failed to save generated response.");
+                    }
+                } catch (e: any) {
+                    if (e.message !== 'ROUTE_M_CANCELLED') {
+                        console.error(e);
+                        alert("Failed to capture manual generation.");
+                    }
+                }
+                setIsGeneratingPersona(false);
             } else {
                 // Fallback to server-side generation for other templates
                 const data = await AIFeatureMan.getInstance().generatePersonaResponse(activePersona, activeTemplate);
                 
-                if (data && data.instruction === 'DELEGATE_TO_CLIENT') {
-                    // Strip out context blocks since Copilot already has the email context
-                    let cleanPrompt = data.prompt || '';
-                    cleanPrompt = cleanPrompt.replace(/JOB DESCRIPTION:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                    cleanPrompt = cleanPrompt.replace(/MARKET ANALYSIS:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                    cleanPrompt = cleanPrompt.replace(/PROJECT CONTEXT:[\s\S]*?(?=OUTPUT:|$)/i, '');
-                    
-                    setManualPrompt(cleanPrompt.trim());
-                    setManualActionType('PERSONA_INJECTION');
-                    setManualActionCategory(workflowMode === 'job_search' ? 'MSA: JAS' : 'MSA: Project');
-                    setManualActionText('');
-                    setManualError(null);
-                    setIsCopied(false);
-                    setIsGeneratingPersona(false);
-                    return;
-                }
-
                 if (data.status === 'SUCCESS') {
                     // Save directly to backend
                     const office = (window as any).Office;
@@ -1191,34 +1351,36 @@ export default function NexusAddin({
                             {isGeneratingPersona ? <RefreshCw size={16} className="animate-spin" /> : <Edit3 size={16} />}
                             {isGeneratingPersona ? 'Generating...' : 'Inject Prompt'}
                         </button>
-                        
-                        {isJAS && (
-                            <div className="mt-4 bg-slate-800/50 p-4 rounded-xl border border-slate-700">
-                                <h3 className="text-sm font-bold text-slate-200 mb-2">Survey Assistant</h3>
-                                <p className="text-xs text-slate-400 mb-3">Launch the workspace to manage multi-page applications.</p>
-                                <button 
-                                    onClick={() => {
-                                        const url = `${window.location.origin}/?route=survey-workspace`;
-                                        if (typeof Office !== 'undefined' && Office.context?.requirements?.isSetSupported('OpenBrowserWindowApi', '1.1')) {
-                                            Office.context.ui.openBrowserWindow(url);
-                                        } else {
-                                            const a = document.createElement('a');
-                                            a.href = url;
-                                            a.target = '_blank';
-                                            a.rel = 'noopener noreferrer';
-                                            document.body.appendChild(a);
-                                            a.click();
-                                            document.body.removeChild(a);
-                                        }
-                                    }}
-                                    className="w-full bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-                                >
-                                    <ExternalLink size={16} /> Launch Workspace
-                                </button>
-                            </div>
-                        )}
                     </div>
                 )}
+                
+                {isJAS && (
+                    <div className="mt-4 bg-slate-800/50 p-4 rounded-xl border border-slate-700">
+                        <h3 className="text-sm font-bold text-slate-200 mb-2">Survey Assistant</h3>
+                        <p className="text-xs text-slate-400 mb-3">Launch the workspace to manage multi-page applications.</p>
+                        <button 
+                            onClick={() => {
+                                const url = `${window.location.origin}/?route=survey-workspace`;
+                                if (typeof Office !== 'undefined' && Office.context?.requirements?.isSetSupported('OpenBrowserWindowApi', '1.1')) {
+                                    Office.context.ui.openBrowserWindow(url);
+                                } else {
+                                    const a = document.createElement('a');
+                                    a.href = url;
+                                    a.target = '_blank';
+                                    a.rel = 'noopener noreferrer';
+                                    document.body.appendChild(a);
+                                    a.click();
+                                    document.body.removeChild(a);
+                                }
+                            }}
+                            className="w-full bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                        >
+                            <ExternalLink size={16} /> Launch Workspace
+                        </button>
+                    </div>
+                )}
+                
+
                     </div>
                 )}
             </div>
@@ -1493,6 +1655,259 @@ export default function NexusAddin({
         );
     };
 
+    const renderLineageTab = () => {
+        return (
+            <div className="flex-1 overflow-y-auto p-2">
+                <div className="max-w-xl mx-auto flex flex-col gap-6">
+                    {/* Lineage Tree */}
+                    <div className="relative border-l-2 border-slate-800 ml-4 py-2 flex flex-col gap-8">
+                        
+                        {/* Goal Level */}
+                        <div className="relative pl-6">
+                            <div className="absolute -left-[17px] top-1 w-8 h-8 rounded-full bg-slate-900 border-2 border-emerald-500 flex items-center justify-center text-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.3)]">
+                                <GoalIcon size={16} />
+                            </div>
+                            <div className="bg-slate-900 border border-slate-700/50 rounded-xl p-4 shadow-lg hover:border-emerald-500/30 transition-colors">
+                                <p className="text-xs font-bold text-emerald-500 uppercase tracking-wider mb-1">Strategic Goal</p>
+                                <h3 className="text-lg font-bold text-white">{lineageData.goal}</h3>
+                                <p className="text-sm text-slate-400 mt-2">
+                                    This email applies to your overarching strategic objective to drive execution in this domain.
+                                </p>
+                            </div>
+                        </div>
+
+                        {/* Task Level */}
+                        <div className="relative pl-6">
+                            <div className="absolute -left-[17px] top-1 w-8 h-8 rounded-full bg-slate-900 border-2 border-indigo-500 flex items-center justify-center text-indigo-400 shadow-[0_0_10px_rgba(99,102,241,0.3)]">
+                                <CheckSquare size={16} />
+                            </div>
+                            <div className="bg-slate-900 border border-slate-700/50 rounded-xl p-4 shadow-lg hover:border-indigo-500/30 transition-colors">
+                                <div className="flex justify-between items-start mb-1">
+                                    <p className="text-xs font-bold text-indigo-500 uppercase tracking-wider">Active Task</p>
+                                    <span className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded ${
+                                        lineageData.priority === 'HIGH' ? 'bg-rose-500/20 text-rose-400' :
+                                        lineageData.priority === 'LOW' ? 'bg-slate-500/20 text-slate-400' :
+                                        'bg-amber-500/20 text-amber-400'
+                                    }`}>
+                                        {lineageData.priority} Priority
+                                    </span>
+                                </div>
+                                <h3 className="text-base font-bold text-slate-200">{lineageData.task}</h3>
+                                <div className="mt-3 py-2 px-3 bg-slate-950 rounded border border-slate-800 text-xs text-slate-400 flex items-center gap-2">
+                                    <div className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse"></div>
+                                    Task context is loaded into Orchestrator memory.
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Allocation Level */}
+                        <div className="relative pl-6">
+                            <div className="absolute -left-[17px] top-1 w-8 h-8 rounded-full bg-slate-900 border-2 border-amber-500 flex items-center justify-center text-amber-400 shadow-[0_0_10px_rgba(245,158,11,0.3)]">
+                                <Clock size={16} />
+                            </div>
+                            <div className="bg-slate-900 border border-slate-700/50 rounded-xl p-4 shadow-lg">
+                                <p className="text-xs font-bold text-amber-500 uppercase tracking-wider mb-1">Current Item</p>
+                                <h3 className="text-sm font-bold text-slate-300 mb-3">{lineageSubject || 'Unknown Subject'}</h3>
+                                
+                                <div className="grid grid-cols-2 gap-3 mt-3 pt-3 border-t border-slate-800">
+                                    <div className="flex flex-col gap-1">
+                                        <span className="text-[10px] uppercase text-slate-500 font-bold">Sender</span>
+                                        <span className="text-xs text-slate-300 flex items-center gap-1 overflow-hidden text-ellipsis whitespace-nowrap">
+                                            <Users size={12} className="text-indigo-400 flex-shrink-0" />
+                                            {lineageSender || 'Unknown'}
+                                        </span>
+                                    </div>
+                                    <div className="flex flex-col gap-1">
+                                        <span className="text-[10px] uppercase text-slate-500 font-bold">Received</span>
+                                        <span className="text-xs text-slate-300 flex items-center gap-1">
+                                            <Clock size={12} className="text-amber-400" />
+                                            {lineageDate ? lineageDate.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : '...'}
+                                        </span>
+                                    </div>
+                                </div>
+                                
+                                {lineageAttachments && lineageAttachments.length > 0 && (
+                                    <div className="mt-3 pt-3 border-t border-slate-800 flex flex-col gap-2">
+                                        <span className="text-[10px] uppercase text-slate-500 font-bold">Attachments ({lineageAttachments.length})</span>
+                                        <div className="flex flex-col gap-1">
+                                            {lineageAttachments.map((att) => (
+                                                <span key={att.id} className="text-xs text-slate-300 flex items-center gap-2 overflow-hidden text-ellipsis whitespace-nowrap bg-slate-800/50 p-1.5 rounded">
+                                                    <Paperclip size={12} className="text-emerald-400 flex-shrink-0" />
+                                                    {att.name}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                                
+                                {lineageData.isLoadingSummary ? (
+                                    <div className="mt-3 pt-3 border-t border-slate-800 flex items-center justify-center py-4">
+                                        <Loader2 size={16} className="text-emerald-500 animate-spin" />
+                                        <span className="ml-2 text-xs text-slate-400">Connecting dots...</span>
+                                    </div>
+                                ) : (
+                                    <div className="mt-3 pt-3 border-t border-slate-800">
+                                        <span className="text-[10px] uppercase text-slate-500 font-bold mb-1 block">Context Injection (Connect the Dots)</span>
+                                        <textarea 
+                                            className="w-full text-xs text-slate-300 bg-slate-950 p-2 rounded border border-slate-800/50 focus:border-emerald-500/50 outline-none resize-none h-16 custom-scrollbar mb-2"
+                                            placeholder="Paste Copilot summary here to connect the dots..."
+                                            value={pastedSummary}
+                                            onChange={(e) => setPastedSummary(e.target.value)}
+                                        />
+                                        <button 
+                                            onClick={handleConnectDots}
+                                            className="w-full py-1.5 bg-emerald-500/20 text-emerald-400 text-xs font-bold rounded hover:bg-emerald-500/30 transition-colors"
+                                        >
+                                            Connect to Stack
+                                        </button>
+                                        {lineageData.summary && (
+                                            <div className="mt-3 text-xs text-slate-400 bg-slate-950 p-2 rounded max-h-32 overflow-y-auto whitespace-pre-wrap break-words custom-scrollbar border border-slate-800/50">
+                                                {lineageData.summary}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                        
+                    </div>
+                </div>
+            </div>
+        );
+    };
+
+    const handleGlobalAuthorize = async () => {
+        try {
+            setBootstrapState('loading');
+            setBootstrapMessage('Requesting SSO token...');
+            const office = (window as any).Office;
+            
+            const openFallbackDialog = () => {
+                setBootstrapMessage('Opening fallback auth dialog...');
+                
+                const origin = window.location.origin;
+                const redirectUri = `${origin}/api/auth/microsoft/callback`;
+                const loginUrl = `${origin}/api/auth/microsoft/login?redirect_uri=${encodeURIComponent(redirectUri)}`;
+
+                office.context.ui.displayDialogAsync(loginUrl, { height: 60, width: 30, promptBeforeOpen: false }, (asyncResult: any) => {
+                    if (asyncResult.status === office.AsyncResultStatus.Failed) {
+                        setBootstrapState('error');
+                        setBootstrapMessage('Dialog failed: ' + asyncResult.error.message);
+                        return;
+                    }
+                    
+                    const dialog = asyncResult.value;
+                    
+                    const handleStorageFallback = (event: StorageEvent) => {
+                        if (event.key === 'msa_fallback_token' && event.newValue) {
+                            const token = event.newValue;
+                            localStorage.removeItem('msa_fallback_token');
+                            localStorage.removeItem('msa_auth_status');
+                            localStorage.removeItem('force_dialog_auth');
+                            window.removeEventListener('storage', handleStorageFallback);
+                            
+                            dialog.close();
+                            if (token && graphClient?.setFallbackToken) {
+                                graphClient.setFallbackToken(token);
+                                fetch('/api/worker/start', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ accessToken: token })
+                                }).catch(console.error);
+                            }
+                            setBootstrapState('success');
+                            setBootstrapMessage('Authorization complete (via fallback)!');
+                            setAuthError(null);
+                        }
+                    };
+                    window.addEventListener('storage', handleStorageFallback);
+
+                    dialog.addEventHandler(office.EventType.DialogMessageReceived, (arg: any) => {
+                        try {
+                            let messageFromDialog;
+                            if (typeof arg.message === 'string') {
+                                try {
+                                    messageFromDialog = JSON.parse(arg.message);
+                                } catch (parseError) {
+                                    console.log("Message is not JSON, treating as raw string:", arg.message);
+                                    if (arg.message.includes('eyJ')) {
+                                        messageFromDialog = { type: 'OAUTH_AUTH_SUCCESS', token: arg.message };
+                                    } else {
+                                        messageFromDialog = { type: 'UNKNOWN', data: arg.message };
+                                    }
+                                }
+                            } else if (typeof arg.message === 'object') {
+                                messageFromDialog = arg.message;
+                            } else {
+                                messageFromDialog = { type: 'UNKNOWN', data: arg.message };
+                            }
+                            
+                            if (messageFromDialog.type === 'OAUTH_AUTH_SUCCESS') {
+                                window.removeEventListener('storage', handleStorageFallback);
+                                localStorage.removeItem('force_dialog_auth');
+                                dialog.close();
+                                if (messageFromDialog.token && graphClient?.setFallbackToken) {
+                                    graphClient.setFallbackToken(messageFromDialog.token);
+                                    fetch('/api/worker/start', {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({ accessToken: messageFromDialog.token })
+                                    }).catch(console.error);
+                                }
+                                setBootstrapState('success');
+                                setBootstrapMessage('Authorization complete!');
+                                setAuthError(null);
+                            } else if (messageFromDialog.type === 'OAUTH_AUTH_ERROR') {
+                                window.removeEventListener('storage', handleStorageFallback);
+                                dialog.close();
+                                setBootstrapState('error');
+                                setBootstrapMessage('Auth Error: ' + messageFromDialog.error);
+                            }
+                        } catch (e) {
+                            console.error("Error parsing dialog message:", e);
+                        }
+                    });
+                    
+                    dialog.addEventHandler(office.EventType.DialogEventReceived, (arg: any) => {
+                        if (arg.error === 12006) {
+                            setBootstrapState('error');
+                            setBootstrapMessage('Dialog closed by user.');
+                        }
+                    });
+                });
+            };
+
+            if (office && office.auth && typeof office.auth.getAccessToken === 'function') {
+                try {
+                    console.log("[NexusAddin] Attempting to get Microsoft SSO token...");
+                    const token = await office.auth.getAccessToken({ allowSignInPrompt: true, allowConsentPrompt: true });
+                    
+                    console.log(`[SSO INSPECTION] Token starts with: ${token.substring(0, 15)}...`);
+                    
+                    if (token && token.startsWith('Ew')) {
+                        console.warn("SSO provided an OBO-incompatible legacy MSA token. Falling back to Office Dialog API to get a Converged Graph token.");
+                        openFallbackDialog();
+                    } else {
+                        setBootstrapState('success');
+                        setBootstrapMessage('SSO Authorization complete!');
+                        setAuthError(null);
+                    }
+                } catch (ssoError: any) {
+                    console.warn("SSO failed, falling back to Office Dialog API:", ssoError);
+                    openFallbackDialog();
+                }
+            } else if (office && office.context && office.context.ui) {
+                console.warn("Office.auth not available, falling back to Office Dialog API directly.");
+                openFallbackDialog();
+            } else {
+                throw new Error("Office.js not initialized or UI API not available");
+            }
+        } catch (e: any) {
+            setBootstrapState('error');
+            setBootstrapMessage('SSO Error: ' + (e.message || e.code || e));
+        }
+    };
+
     const renderSettingsTab = () => {
         const handleBootstrap = async () => {
             setBootstrapState('loading');
@@ -1665,137 +2080,7 @@ export default function NexusAddin({
                                 <div className="text-xs text-slate-500">Grant permissions for ribbon commands</div>
                             </div>
                             <button 
-                                onClick={async () => {
-                                    try {
-                                        setBootstrapState('loading');
-                                        setBootstrapMessage('Requesting SSO token...');
-                                        const office = (window as any).Office;
-                                        
-                                        const openFallbackDialog = () => {
-                                            setBootstrapMessage('Opening fallback auth dialog...');
-                                            
-                                            const origin = window.location.origin;
-                                            const redirectUri = `${origin}/api/auth/microsoft/callback`;
-                                            const loginUrl = `${origin}/api/auth/microsoft/login?redirect_uri=${encodeURIComponent(redirectUri)}`;
-
-                                            office.context.ui.displayDialogAsync(loginUrl, { height: 60, width: 30, promptBeforeOpen: false }, (asyncResult: any) => {
-                                                if (asyncResult.status === office.AsyncResultStatus.Failed) {
-                                                    setBootstrapState('error');
-                                                    setBootstrapMessage('Dialog failed: ' + asyncResult.error.message);
-                                                    return;
-                                                }
-                                                
-                                                const dialog = asyncResult.value;
-                                                
-                                                const handleStorageFallback = (event: StorageEvent) => {
-                                                    if (event.key === 'msa_fallback_token' && event.newValue) {
-                                                        const token = event.newValue;
-                                                        localStorage.removeItem('msa_fallback_token');
-                                                        localStorage.removeItem('msa_auth_status');
-                                                        localStorage.removeItem('force_dialog_auth');
-                                                        window.removeEventListener('storage', handleStorageFallback);
-                                                        
-                                                        dialog.close();
-                                                        if (token && graphClient?.setFallbackToken) {
-                                                            graphClient.setFallbackToken(token);
-                                                            fetch('/api/worker/start', {
-                                                                method: 'POST',
-                                                                headers: { 'Content-Type': 'application/json' },
-                                                                body: JSON.stringify({ accessToken: token })
-                                                            }).catch(console.error);
-                                                        }
-                                                        setBootstrapState('success');
-                                                        setBootstrapMessage('Authorization complete (via fallback)!');
-                                                        setAuthError(null);
-                                                    }
-                                                };
-                                                window.addEventListener('storage', handleStorageFallback);
-
-                                                dialog.addEventHandler(office.EventType.DialogMessageReceived, (arg: any) => {
-                                                    try {
-                                                        let messageFromDialog;
-                                                        if (typeof arg.message === 'string') {
-                                                            try {
-                                                                messageFromDialog = JSON.parse(arg.message);
-                                                            } catch (parseError) {
-                                                                console.log("Message is not JSON, treating as raw string:", arg.message);
-                                                                if (arg.message.includes('eyJ')) {
-                                                                    messageFromDialog = { type: 'OAUTH_AUTH_SUCCESS', token: arg.message };
-                                                                } else {
-                                                                    messageFromDialog = { type: 'UNKNOWN', data: arg.message };
-                                                                }
-                                                            }
-                                                        } else if (typeof arg.message === 'object') {
-                                                            messageFromDialog = arg.message;
-                                                        } else {
-                                                            messageFromDialog = { type: 'UNKNOWN', data: arg.message };
-                                                        }
-                                                        
-                                                        if (messageFromDialog.type === 'OAUTH_AUTH_SUCCESS') {
-                                                            window.removeEventListener('storage', handleStorageFallback);
-                                                            localStorage.removeItem('force_dialog_auth');
-                                                            dialog.close();
-                                                            if (messageFromDialog.token && graphClient?.setFallbackToken) {
-                                                                graphClient.setFallbackToken(messageFromDialog.token);
-                                                                fetch('/api/worker/start', {
-                                                                    method: 'POST',
-                                                                    headers: { 'Content-Type': 'application/json' },
-                                                                    body: JSON.stringify({ accessToken: messageFromDialog.token })
-                                                                }).catch(console.error);
-                                                            }
-                                                            setBootstrapState('success');
-                                                            setBootstrapMessage('Authorization complete!');
-                                                            setAuthError(null);
-                                                        } else if (messageFromDialog.type === 'OAUTH_AUTH_ERROR') {
-                                                            window.removeEventListener('storage', handleStorageFallback);
-                                                            dialog.close();
-                                                            setBootstrapState('error');
-                                                            setBootstrapMessage('Auth Error: ' + messageFromDialog.error);
-                                                        }
-                                                    } catch (e) {
-                                                        console.error("Error parsing dialog message:", e);
-                                                    }
-                                                });
-                                                
-                                                dialog.addEventHandler(office.EventType.DialogEventReceived, (arg: any) => {
-                                                    if (arg.error === 12006) {
-                                                        setBootstrapState('error');
-                                                        setBootstrapMessage('Dialog closed by user.');
-                                                    }
-                                                });
-                                            });
-                                        };
-
-                                        if (office && office.auth && typeof office.auth.getAccessToken === 'function') {
-                                            try {
-                                                console.log("[NexusAddin] Attempting to get Microsoft SSO token...");
-                                                const token = await office.auth.getAccessToken({ allowSignInPrompt: true, allowConsentPrompt: true });
-                                                
-                                                console.log(`[SSO INSPECTION] Token starts with: ${token.substring(0, 15)}...`);
-                                                
-                                                if (token && token.startsWith('Ew')) {
-                                                    console.warn("SSO provided an OBO-incompatible legacy MSA token. Falling back to Office Dialog API to get a Converged Graph token.");
-                                                    openFallbackDialog();
-                                                } else {
-                                                    setBootstrapState('success');
-                                                    setBootstrapMessage('SSO Authorization complete!');
-                                                    setAuthError(null);
-                                                }
-                                            } catch (ssoError: any) {
-                                                console.warn("SSO failed, falling back to Office Dialog API:", ssoError);
-                                                openFallbackDialog();
-                                            }
-                                        } else if (office && office.context && office.context.ui) {
-                                            console.warn("Office.auth not available, falling back to Office Dialog API directly.");
-                                            openFallbackDialog();
-                                        } else {
-                                            throw new Error("Office.js not initialized or UI API not available");
-                                        }
-                                    } catch (e: any) {
-                                        setBootstrapState('error');
-                                        setBootstrapMessage('SSO Error: ' + (e.message || e.code || e));
-                                    }
-                                }}
+                                onClick={handleGlobalAuthorize}
                                 className="px-3 py-1.5 rounded text-xs font-bold transition-colors shadow-sm bg-indigo-600 hover:bg-indigo-500 text-white"
                             >
                                 Authorize
@@ -1934,6 +2219,13 @@ export default function NexusAddin({
                             Context
                         </button>
                         <button 
+                            onClick={() => setActiveTab('lineage')}
+                            className={cn("flex-1 py-3 text-[10px] font-bold uppercase tracking-wider border-b-2 transition-colors flex justify-center items-center", activeTab === 'lineage' ? "border-emerald-500 text-emerald-400" : "border-transparent text-slate-500 hover:text-slate-300")}
+                            title="Lineage"
+                        >
+                            <Network size={14} />
+                        </button>
+                        <button 
                             onClick={() => setActiveTab('ado')}
                             className={cn("flex-1 py-3 text-[10px] font-bold uppercase tracking-wider border-b-2 transition-colors", activeTab === 'ado' ? "border-indigo-500 text-indigo-400" : "border-transparent text-slate-500 hover:text-slate-300")}
                         >
@@ -1951,6 +2243,33 @@ export default function NexusAddin({
                         >
                             <Settings size={14} className="mx-auto" />
                         </button>
+                        <button 
+                            onClick={() => setActiveTab('chat')}
+                            className={cn("flex-1 py-3 text-[10px] font-bold uppercase tracking-wider border-b-2 transition-colors flex justify-center items-center", activeTab === 'chat' ? "border-emerald-500 text-emerald-400" : "border-transparent text-slate-500 hover:text-slate-300")}
+                            title="Chat"
+                        >
+                            <Bot size={14} />
+                        </button>
+                        <button 
+                            onClick={handleGlobalAuthorize}
+                            className="flex-none px-4 py-3 border-b-2 border-transparent text-slate-500 hover:text-indigo-400 transition-colors flex justify-center items-center"
+                            title="Authorize Add-in"
+                        >
+                            <ShieldCheck size={14} />
+                        </button>
+                        <button 
+                            onClick={() => {
+                                if ((window as any).renderPrintDashboard) {
+                                    (window as any).renderPrintDashboard({ completed: () => {} });
+                                } else {
+                                    alert('Print macro not found on window object.');
+                                }
+                            }}
+                            className="flex-none px-4 py-3 border-b-2 border-transparent text-slate-500 hover:text-white transition-colors flex justify-center items-center"
+                            title="Print Dashboard"
+                        >
+                            <Printer size={14} />
+                        </button>
                     </div>
 
                     {/* Content Area */}
@@ -1961,161 +2280,23 @@ export default function NexusAddin({
                             <CommandCenter />
                         )}
                         {activeTab === 'settings' && renderSettingsTab()}
+                        {activeTab === 'lineage' && renderLineageTab()}
+                        {activeTab === 'chat' && (
+                            <div className="absolute inset-0">
+                                <ChatPanel 
+                                    results={[]} 
+                                    refineryContext={`[EMAIL CONTEXT]\nSubject: ${lineageSubject}\nSender: ${lineageSender || 'Unknown'}\nDate: ${lineageDate ? lineageDate.toLocaleString() : '...'}\nBody Snippet: ${emailBodyString ? emailBodyString : 'None'}\nAttachments: ${lineageAttachments.length > 0 ? lineageAttachments.map(a => a.name).join(', ') : 'None'}\n\n[LINEAGE DATA]\nGoal: ${lineageData.goal}\nTask: ${lineageData.task}\nPriority: ${lineageData.priority}\nSummary: ${lineageData.summary || 'None'}`}
+                                    simulationLogs={[]} 
+                                    activeView="outlook-addin" 
+                                    sdkKnowledge={{ lastUpdated: '', analysis: '', snippet: '' }} 
+                                    storageKey="nexus_chat_history" 
+                                />
+                            </div>
+                        )}
                     </div>
                 </div>
             </div>
-
-            {/* Manual Action Overlay */}
-            {manualPrompt && (
-                <div className="absolute inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex flex-col items-center justify-center p-4">
-                    <div className="bg-amber-50 rounded-xl shadow-2xl w-full max-w-lg overflow-hidden border border-amber-200 flex flex-col max-h-[95vh]">
-                        <div className="p-4 bg-amber-100 border-b border-amber-200 flex items-center gap-3 shrink-0">
-                            <AlertCircle className="text-amber-600" size={24} />
-                            <h2 className="font-bold text-amber-900">Manual Action Required</h2>
-                        </div>
-                        <div className="p-5 overflow-y-auto flex-1 flex flex-col custom-scrollbar">
-                            <p className="text-sm text-amber-800 mb-4">
-                                Our primary AI routes are currently cooling down. To avoid delay, please use this prompt with <b>Microsoft Copilot</b> or another LLM and paste the result below.
-                            </p>
-                            
-                            <div className="bg-white border border-amber-200 rounded-lg p-3 mb-4 shrink-0">
-                                <p className="text-[10px] font-bold text-amber-600 uppercase mb-2">Prompt to Copy</p>
-                                <textarea 
-                                    className="w-full text-xs font-mono text-slate-700 bg-slate-50 p-3 rounded border border-slate-200 resize-y min-h-[120px] max-h-64 custom-scrollbar focus:outline-none focus:ring-1 focus:ring-amber-500"
-                                    value={manualPrompt || ''}
-                                    onChange={(e) => setManualPrompt(e.target.value)}
-                                />
-                                <button 
-                                    onClick={() => {
-                                        // Office Add-in iframes block navigator.clipboard, so we use the reliable execCommand fallback as primary
-                                        const textArea = document.createElement("textarea");
-                                        textArea.value = manualPrompt || '';
-                                        // Move it off-screen so it doesn't disrupt layout
-                                        textArea.style.position = "absolute";
-                                        textArea.style.left = "-9999px";
-                                        document.body.appendChild(textArea);
-                                        textArea.select();
-                                        try {
-                                            document.execCommand('copy');
-                                            setIsCopied(true);
-                                            setTimeout(() => setIsCopied(false), 2000);
-                                        } catch (e) {
-                                            console.error("Clipboard copy failed", e);
-                                        }
-                                        document.body.removeChild(textArea);
-                                    }}
-                                    className={cn(
-                                        "mt-3 w-full flex items-center justify-center gap-2 py-2 rounded-lg font-bold text-sm transition-colors",
-                                        isCopied ? "bg-emerald-600 hover:bg-emerald-700 text-white" : "bg-amber-600 hover:bg-amber-700 text-white"
-                                    )}
-                                >
-                                    <CheckCircle2 size={16} />
-                                    {isCopied ? "Copied to Clipboard!" : "Copy Prompt for Copilot"}
-                                </button>
-                            </div>
-
-                            <div className="space-y-2 flex-1 flex flex-col min-h-[200px]">
-                                <p className="text-[10px] font-bold text-amber-600 uppercase">
-                                    {manualActionType === 'PERSONA_INJECTION' ? 'Paste AI Result (Text)' : 'Paste AI Result (JSON)'}
-                                </p>
-                                {manualError && (
-                                    <div className="p-2 bg-red-100 border border-red-200 text-red-700 text-xs rounded">
-                                        {manualError}
-                                    </div>
-                                )}
-                                <textarea 
-                                    className="w-full flex-1 p-3 text-xs font-mono border border-amber-200 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none resize-none"
-                                    placeholder={manualActionType === 'PERSONA_INJECTION' ? "Paste the text response from Copilot here..." : "Paste the JSON response from Copilot here..."}
-                                    value={manualActionText || ''}
-                                    onChange={(e) => {
-                                        setManualActionText(e.target.value);
-                                        setManualError(null);
-                                    }}
-                                />
-                                <button
-                                    onClick={async () => {
-                                        const val = manualActionText;
-                                        if (!val || !val.trim()) {
-                                            setManualError("Please paste the result from Copilot before saving.");
-                                            return;
-                                        }
-                                        
-                                        try {
-                                            let parsed = val;
-                                            if (manualActionType !== 'PERSONA_INJECTION') {
-                                                setIsGeneratingPersona(true);
-                                                const receiveRes = await fetch('/api/process/receive-delegate', {
-                                                    method: 'POST',
-                                                    headers: { 'Content-Type': 'application/json' },
-                                                    body: JSON.stringify({ rawText: val, expectedType: manualActionType })
-                                                });
-                                                const receiveData = await receiveRes.json();
-                                                
-                                                if (receiveData.status !== 'SUCCESS') {
-                                                    setManualError("Failed to parse AI response. Please ensure you pasted the correct output.");
-                                                    setIsGeneratingPersona(false);
-                                                    return;
-                                                }
-                                                parsed = receiveData.data;
-                                                setIsGeneratingPersona(false);
-                                            }
-                                            
-                                            const office = (window as any).Office;
-                                            const item = office?.context?.mailbox?.item;
-                                            const token = await graphClient?.getAccessToken();
-                                            if (!token) {
-                                                alert("Auth Token is missing. Please authenticate using the Settings tab.");
-                                            }
-                                            let restId = item?.itemId;
-                                            if (office?.context?.mailbox?.convertToRestId && item?.itemId) {
-                                                restId = office.context.mailbox.convertToRestId(item.itemId, office.MailboxEnums.RestVersion.v2_0);
-                                            }
-
-                                            const res = await fetch('/api/ingest/finalize', {
-                                                method: 'POST',
-                                                headers: { 'Content-Type': 'application/json' },
-                                                body: JSON.stringify({ 
-                                                    category: manualActionCategory,
-                                                    analysis: parsed,
-                                                    accessToken: token,
-                                                    subject: item?.subject || 'Manual Analysis',
-                                                    itemId: restId
-                                                })
-                                            });
-
-                                            if (res.ok) {
-                                                handleItemChange();
-                                                if (manualActionCategory === 'MSA: JAS') setWorkflowMode('job_search');
-                                                else if (manualActionCategory === 'MSA: Project') setWorkflowMode('projects');
-                                                setManualPrompt(null);
-                                                setManualActionText(null);
-                                                setManualActionType(null);
-                                                setManualError(null);
-                                            } else {
-                                                setManualError("Failed to save analysis to the server. Please try again.");
-                                            }
-                                        } catch (err) {
-                                            setManualError(`Invalid JSON format: ${err instanceof Error ? err.message : String(err)}`);
-                                        }
-                                    }}
-                                    className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-sm transition-colors mt-2 shrink-0"
-                                >
-                                    Save Analysis
-                                </button>
-                            </div>
-                            <button 
-                                onClick={() => {
-                                    setManualPrompt(null);
-                                    setManualError(null);
-                                }}
-                                className="mt-4 text-xs text-amber-700 hover:underline shrink-0"
-                            >
-                                Cancel Manual Action
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
         </div>
     );
 }
+

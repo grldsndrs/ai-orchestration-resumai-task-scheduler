@@ -17,7 +17,7 @@ const getApiBaseUrl = () => {
 
 const API_BASE_URL = getApiBaseUrl();
 
-export const handle401Response = (res: Response) => {
+export const handle401Response = async (res: Response) => {
     if (res.status === 401) {
         console.warn("[Commands] Auth token 401 rejection... Clearing caches and forcing dialog auth.");
         localStorage.removeItem('msa_fallback_token');
@@ -29,7 +29,14 @@ export const handle401Response = (res: Response) => {
             if (typeof Office !== 'undefined' && Office.context && Office.context.roamingSettings) {
                 Office.context.roamingSettings.remove('nexus_microsoft_token');
                 Office.context.roamingSettings.remove('msa_fallback_token');
-                Office.context.roamingSettings.saveAsync();
+                await new Promise<void>((resolve) => {
+                    Office.context.roamingSettings.saveAsync((result) => {
+                        if (result.status === Office.AsyncResultStatus.Failed) {
+                            console.warn("[Commands] Failed to save roamingSettings on 401:", result.error.message);
+                        }
+                        resolve();
+                    });
+                });
             }
         } catch (e) {
             console.error("[Commands] Failed to clear roamingSettings on 401", e);
@@ -37,8 +44,18 @@ export const handle401Response = (res: Response) => {
     }
 };
 
+let activeAuthPromise: Promise<string> | null = null;
+
 const openAuthDialog = (): Promise<string> => {
-    return new Promise((resolve, reject) => {
+    if (activeAuthPromise) {
+        return activeAuthPromise;
+    }
+
+    activeAuthPromise = new Promise((resolve, reject) => {
+        const cleanup = () => {
+            activeAuthPromise = null;
+        };
+
         let origin = window.location.origin;
         
         const redirectUri = `${origin}/api/auth/microsoft/callback`;
@@ -47,6 +64,7 @@ const openAuthDialog = (): Promise<string> => {
         if (typeof Office !== 'undefined' && Office.context && Office.context.ui && Office.context.ui.displayDialogAsync) {
             Office.context.ui.displayDialogAsync(loginUrl, { height: 60, width: 30, promptBeforeOpen: false }, (asyncResult) => {
                 if (asyncResult.status === Office.AsyncResultStatus.Failed) {
+                    cleanup();
                     reject(new Error('Dialog failed: ' + asyncResult.error.message));
                     return;
                 }
@@ -61,6 +79,7 @@ const openAuthDialog = (): Promise<string> => {
                         localStorage.removeItem('force_dialog_auth');
                         window.removeEventListener('storage', handleStorageFallback);
                         dialog.close();
+                        cleanup();
                         resolve(token);
                     }
                 };
@@ -89,10 +108,12 @@ const openAuthDialog = (): Promise<string> => {
                             window.removeEventListener('storage', handleStorageFallback);
                             localStorage.removeItem('force_dialog_auth');
                             dialog.close();
+                            cleanup();
                             resolve(messageFromDialog.token);
                         } else if (messageFromDialog.type === 'OAUTH_AUTH_ERROR') {
                             window.removeEventListener('storage', handleStorageFallback);
                             dialog.close();
+                            cleanup();
                             reject(new Error('Auth Error: ' + messageFromDialog.error));
                         }
                     } catch (e) {
@@ -103,6 +124,7 @@ const openAuthDialog = (): Promise<string> => {
                 dialog.addEventHandler(Office.EventType.DialogEventReceived, (arg: any) => {
                     if (arg.error === 12006) {
                         window.removeEventListener('storage', handleStorageFallback);
+                        cleanup();
                         reject(new Error('Dialog closed by user.'));
                     }
                 });
@@ -111,6 +133,7 @@ const openAuthDialog = (): Promise<string> => {
             // Standard Web Browser Fallback (e.g. running in AI Studio UI or Web Dev out of Outlook context)
             const authWindow = window.open(loginUrl, 'oauth_popup', 'width=600,height=700');
             if (!authWindow) {
+                cleanup();
                 reject(new Error('Popup blocked. Please allow popups.'));
                 return;
             }
@@ -122,8 +145,8 @@ const openAuthDialog = (): Promise<string> => {
                     localStorage.removeItem('msa_auth_status');
                     localStorage.removeItem('force_dialog_auth');
                     window.removeEventListener('storage', handleStorageFallback);
-                    // Do not attempt to remove handleMessage immediately, handleMessage will drop out of scope soon
                     authWindow.close();
+                    cleanup();
                     resolve(token);
                 }
             };
@@ -138,25 +161,37 @@ const openAuthDialog = (): Promise<string> => {
                     window.removeEventListener('message', handleMessage);
                     window.removeEventListener('storage', handleStorageFallback);
                     localStorage.removeItem('force_dialog_auth');
+                    cleanup();
                     resolve(event.data.token);
                 }
             };
             window.addEventListener('message', handleMessage);
         }
     });
+
+    return activeAuthPromise;
 };
 
 // Helper function to get access token
-export const getAccessToken = async (): Promise<string> => {
+export const getAccessToken = async (silent: boolean = false): Promise<string> => {
 
-    const cacheToken = (t: string) => {
+    const cacheToken = async (t: string): Promise<string> => {
         try {
             localStorage.setItem('nexus_microsoft_token', t);
         } catch(e) {}
         try {
             if (typeof Office !== 'undefined' && Office.context && Office.context.roamingSettings) {
                 Office.context.roamingSettings.set('nexus_microsoft_token', t);
-                Office.context.roamingSettings.saveAsync();
+                await new Promise<void>((resolve) => {
+                    Office.context.roamingSettings.saveAsync((result) => {
+                        if (result.status === Office.AsyncResultStatus.Failed) {
+                            console.warn("[Commands] Failed to save to roamingSettings:", result.error.message);
+                        } else {
+                            console.log("[Commands] Successfully saved token to roamingSettings");
+                        }
+                        resolve();
+                    });
+                });
             }
         } catch(e) {}
         return t;
@@ -164,6 +199,7 @@ export const getAccessToken = async (): Promise<string> => {
 
     const forceDialog = localStorage.getItem('force_dialog_auth');
     if (forceDialog === 'true') {
+        if (silent) throw new Error("Silent auth failed: force_dialog_auth is enabled");
         console.warn("[Commands] force_dialog_auth flag is set. Bypassing SSO and forcing popup.");
         return cacheToken(await openAuthDialog());
     }
@@ -193,15 +229,17 @@ export const getAccessToken = async (): Promise<string> => {
 
         if (Office.context.requirements && !Office.context.requirements.isSetSupported('IdentityAPI', '1.3')) {
             console.warn("IdentityAPI 1.3 not supported. Falling back to dialog.");
+            if (silent) throw new Error("Silent auth failed: IdentityAPI not supported");
             return cacheToken(await openAuthDialog());
         }
 
         if ((Office as any).auth && typeof (Office as any).auth.getAccessToken === 'function') {
             try {
                 console.log("[Commands] Attempting to get Microsoft SSO token...");
-                const token = await (Office.auth as any).getAccessToken({ allowSignInPrompt: true, allowConsentPrompt: true, forMSGraphAccess: true });
+                const token = await (Office.auth as any).getAccessToken({ allowSignInPrompt: !silent, allowConsentPrompt: !silent, forMSGraphAccess: true });
                 if (token && token.startsWith('Ew')) {
                     console.warn("[Commands] SSO provided an OBO-incompatible legacy MSA token. Falling back to auth dialog.");
+                    if (silent) throw new Error("Silent auth failed: OBO incompatible");
                     return cacheToken(await openAuthDialog());
                 }
                 console.log(`[Commands] getAccessToken: Returning valid SSO token`);
@@ -209,15 +247,18 @@ export const getAccessToken = async (): Promise<string> => {
             } catch (e: any) {
                 console.error("[Commands] Failed to get Office access token", e);
                 console.log("[Commands] Falling back to auth dialog...");
+                if (silent) throw new Error("Silent auth failed: Office getAccessToken threw error");
                 return cacheToken(await openAuthDialog());
             }
         }
         
         console.warn("Office.auth not available. Falling back to dialog.");
+        if (silent) throw new Error("Silent auth failed: Office.auth missing");
         return cacheToken(await openAuthDialog());
     }
     
     console.log("[Commands] Office context not available. Launching standalone web auth dialog.");
+    if (silent) throw new Error("Silent auth failed: Office context missing");
     return cacheToken(await openAuthDialog());
 };
 
@@ -238,17 +279,41 @@ async function showNotification(event: Office.AddinCommands.Event, title: string
     if (Office.context.mailbox && Office.context.mailbox.item && Office.context.mailbox.item.notificationMessages) {
         const item = Office.context.mailbox.item;
         return new Promise<void>((resolve) => {
-            item.notificationMessages.replaceAsync(messageId, {
-                type: Office.MailboxEnums.ItemNotificationMessageType.InformationalMessage,
-                message: truncatedMessage,
-                icon: "icon16",
-                persistent: false
-            }, (result) => {
-                if (result.status === Office.AsyncResultStatus.Failed) {
-                    console.warn("[Commands] Failed to show notification:", result.error.message);
+            let callbackFired = false;
+            
+            // Failsafe timeout to prevent thread lock if replaceAsync callback drops
+            const failsafe = setTimeout(() => {
+                if (!callbackFired) {
+                    console.warn("[Commands] showNotification timed out (Outlook callback dropped). Resolving anyway.");
+                    callbackFired = true;
+                    resolve();
                 }
-                resolve();
-            });
+            }, 3000);
+
+            try {
+                item.notificationMessages.replaceAsync(messageId, {
+                    type: Office.MailboxEnums.ItemNotificationMessageType.InformationalMessage,
+                    message: truncatedMessage,
+                    icon: "icon16",
+                    persistent: false
+                }, (result) => {
+                    if (callbackFired) return;
+                    callbackFired = true;
+                    clearTimeout(failsafe);
+                    
+                    if (result.status === Office.AsyncResultStatus.Failed) {
+                        console.warn("[Commands] Failed to show notification:", result.error.message);
+                    }
+                    resolve();
+                });
+            } catch (err: any) {
+                if (!callbackFired) {
+                    callbackFired = true;
+                    clearTimeout(failsafe);
+                    console.warn("[Commands] showNotification threw synchronous error:", err);
+                    resolve();
+                }
+            }
         });
     } else {
         console.log(`[Commands] Notification (Fallback): ${title} - ${message}`);
@@ -328,7 +393,7 @@ export async function assimilateMicroIngestion(event: Office.AddinCommands.Event
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text, attachments: attachmentData, itemId: restId })
         });
-        handle401Response(response);
+        await handle401Response(response);
 
         if (!response.ok) {
             throw new Error(`Assimilation failed: ${response.statusText}`);
@@ -353,7 +418,7 @@ export async function syncStackExchange(event: Office.AddinCommands.Event) {
     try {
         await showNotification(event, "Sync", "Syncing StackExchange...");
         const res = await fetch(`${API_BASE_URL}/api/stackexchange/sync`, { method: 'POST' });
-        handle401Response(res);
+        await handle401Response(res);
         await showNotification(event, "Sync", "✅ StackExchange Sync Complete");
     } catch (e) {
         console.error(e);
@@ -372,7 +437,7 @@ export async function syncGitHub(event: Office.AddinCommands.Event) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ repoName: 'user/repo' }) // Placeholder, should be dynamic
         });
-        handle401Response(res);
+        await handle401Response(res);
         await showNotification(event, "Sync", "✅ GitHub Sync Complete");
     } catch (e) {
         console.error(e);
@@ -391,7 +456,7 @@ export async function syncADO(event: Office.AddinCommands.Event) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ projectName: 'project' }) // Placeholder, should be dynamic
         });
-        handle401Response(res);
+        await handle401Response(res);
         await showNotification(event, "Sync", "✅ ADO Sync Complete");
     } catch (e) {
         console.error(e);
@@ -439,7 +504,7 @@ export async function executeJASForensicsCore(text: string, subject: string, ite
             itemId: itemId
         })
     });
-    handle401Response(response);
+    await handle401Response(response);
     
     console.log('[Commands] Waiting for response JSON...');
     if (!response.ok) {
@@ -652,7 +717,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
                 const attRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${msgId}/attachments`, {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
-                handle401Response(attRes);
+                await handle401Response(attRes);
                 if (attRes.ok) {
                     const attData = await attRes.json();
                     const metaAtt = attData.value?.find((a: any) => a.name === 'nexus-metadata.json');
@@ -678,7 +743,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
                 const extRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${msgId}?$expand=singleValueExtendedProperties($filter=${encodeURIComponent(filterQuery)})`, {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
-                handle401Response(extRes);
+                await handle401Response(extRes);
                 if (extRes.ok) {
                     const extData = await extRes.json();
                     const prop = extData.singleValueExtendedProperties?.find((p: any) => p.id === marketPropId);
@@ -720,7 +785,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ subject, category: 'MSA: JAS', accessToken: token })
                 });
-                handle401Response(ldRes);
+                await handle401Response(ldRes);
                 if (ldRes.ok) {
                     const ldData = await ldRes.json();
                     if (ldData.status === 'SUCCESS' && ldData.data.id) {
@@ -773,7 +838,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
             },
             body: JSON.stringify(spinAttachment)
         });
-        handle401Response(spinRes);
+        await handle401Response(spinRes);
         if (!spinRes.ok) {
             const errText = await spinRes.text();
             console.error('[Commands] Failed to save Spin Strategy attachment:', errText);
@@ -880,7 +945,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
                         },
                         body: JSON.stringify(txtAttachment)
                     });
-                    handle401Response(updateRes);
+                    await handle401Response(updateRes);
                     if (!updateRes.ok) console.error('[Commands] Failed to attach txt file via Graph API');
                 } catch (e) {
                     console.error('[Commands] Error attaching txt file:', e);
@@ -925,6 +990,326 @@ export async function runLazarusModernize(event: Office.AddinCommands.Event) {
         console.error('[Commands] Error calling Lazarus Modernize:', e);
         await showNotification(event, "Error", `❌ Code Modernization Failed: ${e.message || e}`);
     } finally {
+        event.completed();
+    }
+}
+
+export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
+    console.log('[Commands] renderPrintDashboard triggered');
+    try {
+        const item = Office.context.mailbox.item;
+        if (!item) throw new Error("No item found");
+
+        console.log('[Commands] renderPrintDashboard: Showing notification...');
+        await showNotification(event, "Print Dashboard", "Generating PR/Clerk Report...");
+        console.log('[Commands] renderPrintDashboard: Notification shown.');
+
+        console.log('[Commands] renderPrintDashboard: Calling getAsync for body...');
+        let text = await new Promise<string>((resolve, reject) => {
+            if (!item.body || !item.body.getAsync) {
+                 console.warn('[Commands] item.body.getAsync is missing!');
+                 return reject(new Error("item.body.getAsync is not available"));
+            }
+            
+            let callbackFired = false;
+            const failsafe = setTimeout(() => {
+                if (!callbackFired) {
+                    console.error("[Commands] renderPrintDashboard: getAsync timed out! Outlook dropped the callback.");
+                    callbackFired = true;
+                    reject(new Error("getAsync Timed Out"));
+                }
+            }, 7000);
+
+            try {
+                // Get the raw HTML so that Word/Outlook formatting is preserved
+                item.body.getAsync(Office.CoercionType.Html, (result) => {
+                    if (callbackFired) return;
+                    callbackFired = true;
+                    clearTimeout(failsafe);
+
+                    console.log(`[Commands] renderPrintDashboard: getAsync HTML completed with status: ${result.status}`);
+                    if (result.status === Office.AsyncResultStatus.Succeeded) {
+                        resolve(result.value);
+                    } else {
+                        reject(result.error);
+                    }
+                });
+            } catch (err) {
+                 if (!callbackFired) {
+                     callbackFired = true;
+                     clearTimeout(failsafe);
+                     reject(err);
+                 }
+            }
+        });
+        console.log(`[Commands] renderPrintDashboard: HTML Text extracted. Length: ${text.length}`);
+
+        let origin = window.location.origin;
+        if (origin.includes('localhost:')) {
+            origin = origin.replace('localhost:', '127.0.0.1:');
+        }
+
+        // Generate dynamically scoped uid
+        const uid = item.itemId ? item.itemId.replace(/[^a-zA-Z0-9]/g, '') : "draft" + Date.now();
+        console.log(`[Commands] Using Print UID: ${uid}`);
+
+        try {
+            console.log(`[Commands] renderPrintDashboard: Pre-processing text via ${origin}/api/print/prepare...`);
+            const prepareRes = await fetch(`${origin}/api/print/prepare`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ html: text, uid: uid })
+            });
+
+            if (prepareRes.ok) {
+                const prepareData = await prepareRes.json();
+                if (prepareData.html) {
+                    text = prepareData.html;
+                    console.log(`[Commands] renderPrintDashboard: HTML prepared. New length: ${text.length}`);
+                }
+            }
+        } catch (e) {
+            console.error('[Commands] Prepare API error:', e);
+        }
+
+        let finalDocText = "";
+        let segments: any[] = [];
+        
+        try {
+            console.log('[Commands] renderPrintDashboard: Extracting content and visualization via DOMParser...');
+            
+            let cleanText = text;
+            
+            // Semantic Boundary Strictness: slice between Start and End of Document Print View
+            const startMarker = "(Start of Document Print View)";
+            const endMarker = "(End of Document Print View)";
+            const startIndex = cleanText.indexOf(startMarker);
+            const endIndex = cleanText.lastIndexOf(endMarker);
+            
+            if (startIndex !== -1 && endIndex !== -1 && endIndex > startIndex) {
+                cleanText = cleanText.substring(startIndex + startMarker.length, endIndex);
+            }
+            
+            cleanText = cleanText.replace(/Register=[^\s<]+/gi, '');
+            cleanText = cleanText.replace(/Priority=[^\s<]+/gi, '');
+            
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(cleanText, 'text/html');
+
+            // 2. DOM Purification / Surgical excision 
+            const msoNormals = doc.querySelectorAll('.MsoNormal');
+            for (let i = 0; i < msoNormals.length; i++) {
+                msoNormals[i].classList.remove('MsoNormal');
+            }
+            
+            const oTags = doc.querySelectorAll('o\\:p, p[class="MsoNormal"]');
+            for (let i = 0; i < oTags.length; i++) {
+                const el = oTags[i];
+                if (el.tagName.toLowerCase() === 'o:p') {
+                    const fragment = doc.createDocumentFragment();
+                    while(el.firstChild) {
+                        fragment.appendChild(el.firstChild);
+                    }
+                    if (el.parentNode) {
+                        el.parentNode.replaceChild(fragment, el);
+                    }
+                }
+            }
+
+            // Robust VIZ Sanitizer
+            const vizNodes = doc.querySelectorAll('#nexus-viz, [id*="nexus-viz"]');
+            for (let i = 0; i < vizNodes.length; i++) {
+                const node = vizNodes[i];
+                let payload = node.textContent || '';
+                const textNode = doc.createTextNode(`===NEXUS_VIZ_START=== ${payload} ===NEXUS_VIZ_END===`);
+                if (node.parentNode) {
+                    node.parentNode.replaceChild(textNode, node);
+                }
+            }
+
+            // 3. Extract Document Content using resilience stitched parsing
+            const targetClass = `nexus-print-view-${uid}`;
+            // Hybrid anchor support added
+            const printViewNodesArr = Array.from(doc.querySelectorAll(`.${targetClass}, [data-nexus-print="${uid}"]`));
+            
+            let finalDocHtml = "";
+            if (printViewNodesArr.length > 0) {
+                console.log(`[Commands] Found ${printViewNodesArr.length} print view blocks.`);
+                // Deduplicate nested nodes (Superfluous Chart fix)
+                const rootNodes = printViewNodesArr.filter(node => {
+                    return !printViewNodesArr.some(other => other !== node && other.contains(node));
+                });
+                
+                // Only select the topmost canonical iteration (Ours vs Theirs merge strategy)
+                if (rootNodes.length > 0) {
+                    finalDocHtml += rootNodes[0].innerHTML;
+                }
+            } else {
+                console.warn('[Commands] No direct match for print view classes/attributes. Attempting fallback regex.');
+                const regexString = `<div[^>]*class="[^"]*nexus-print-view-${uid}[^"]*"[^>]*>([\\s\\S]*?)<\\/div>`;
+                const fallbackRegex = new RegExp(regexString, 'gi');
+                let match;
+                let foundMatch = false;
+                while ((match = fallbackRegex.exec(cleanText)) !== null) {
+                    finalDocHtml += match[1];
+                    foundMatch = true;
+                }
+                if (!foundMatch) {
+                    console.warn('[Commands] Fallback failed. Using entire body minus basic head/scripts.');
+                    finalDocHtml = doc.body ? doc.body.innerHTML : cleanText;
+                }
+            }
+
+            // Marker Stripping - normalize HTML to handle Outlook injecting <p> or <br> mid marker
+            finalDocHtml = finalDocHtml.replace(/={1,3}\s*(?:<[^>]+>\s*)*NEXUS_VIZ_START(?:<[^>]+>\s*)*={0,3}/gi, '===NEXUS_VIZ_START===');
+            finalDocHtml = finalDocHtml.replace(/={1,3}\s*(?:<[^>]+>\s*)*NEXUS_VIZ_END(?:<[^>]+>\s*)*={0,3}/gi, '===NEXUS_VIZ_END===');
+
+            // 4. Multi-Chart Segment Mapping with Extraction Resilience
+            let cursor = 0;
+            const simpleMarkerRegex = /===NEXUS_VIZ_START===([\s\S]*?)(?:===NEXUS_VIZ_END===|$)/gi;
+            
+            let matchViz;
+            while ((matchViz = simpleMarkerRegex.exec(finalDocHtml)) !== null) {
+                if (matchViz.index > cursor) {
+                    segments.push({ type: 'html', content: finalDocHtml.substring(cursor, matchViz.index) });
+                }
+                
+                let rawPayload = matchViz[1];
+                let payloadLength = rawPayload.length;
+                
+                // Narrow down to JSON bounds {...}
+                const firstBrace = rawPayload.indexOf('{');
+                const lastBrace = rawPayload.lastIndexOf('}');
+                
+                if (firstBrace !== -1 && lastBrace !== -1 && firstBrace <= lastBrace) {
+                    rawPayload = rawPayload.substring(firstBrace, lastBrace + 1);
+                    // Update index if we used bounded extraction without VIZ_END
+                    if (!matchViz[0].includes('===NEXUS_VIZ_END===')) {
+                        simpleMarkerRegex.lastIndex = matchViz.index + matchViz[0].indexOf(rawPayload) + rawPayload.length;
+                    }
+                }
+                
+                // Remove all HTML tags injected by Outlook
+                rawPayload = rawPayload.replace(/<[^>]+>/g, '');
+                
+                // Unescape entities & remove wrapper
+                const tempDiv = document.createElement('div');
+                tempDiv.innerHTML = rawPayload;
+                let candidate = tempDiv.textContent || '';
+                
+                candidate = candidate.replace(/```(?:json|html|javascript)?\s*/gi, '');
+                candidate = candidate.replace(/```/g, '');
+                candidate = candidate.trim();
+                candidate = candidate.replace(/[\u201C\u201D\u201E\u201F\u2033\u2036]/g, '"');
+                candidate = candidate.replace(/\u00A0/g, ' ');
+                candidate = candidate.replace(/[\u2018\u2019]/g, "'");
+
+                try {
+                    const payload = JSON.parse(candidate);
+                    let chartData = payload.action === 'DATA_SCIENCE_VISUALIZATION' || payload.visualization ? payload.visualization : (payload.data ? payload : payload);
+                    segments.push({ type: 'chart', data: chartData });
+                    console.log('[Commands] renderPrintDashboard: Visualization extracted and parsed from segment sequence.');
+                } catch (e) {
+                    console.error('[Commands] renderPrintDashboard: JSON parse failed for segment', e);
+                }
+                
+                cursor = simpleMarkerRegex.lastIndex;
+            }
+
+            if (cursor < finalDocHtml.length) {
+                segments.push({ type: 'html', content: finalDocHtml.substring(cursor) });
+            }
+            
+            finalDocText = finalDocHtml; 
+            
+        } catch (e) {
+            console.error('[Commands] Extractor error:', e);
+            finalDocText = text;
+        }
+
+        let vizData: any = {
+            title: "Print View",
+            segments: segments,
+            documentText: finalDocText.trim()
+        };
+        
+        const firstChart = segments.find(s => s.type === 'chart');
+        if (firstChart && firstChart.data) {
+            vizData = {
+                ...vizData,
+                ...firstChart.data
+            };
+        } else if (segments.length === 0) {
+            console.warn('[Commands] No visualization found. Clean fallback.');
+            vizData = {
+                title: "Document Content",
+                documentText: finalDocText.trim()
+            };
+        }
+
+        const dataString = JSON.stringify(vizData);
+        let vizId: string | null = null;
+        
+        console.log(`[Commands] renderPrintDashboard: Sending data to ${origin}/api/print/store (Length: ${dataString.length})...`);
+        try {
+            const res = await fetch(`${origin}/api/print/store`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ data: dataString })
+            });
+            console.log(`[Commands] renderPrintDashboard: Fetch response status: ${res.status}`);
+            if (res.ok) {
+                const parsedRes = await res.json();
+                if (parsedRes.status === 'SUCCESS' && parsedRes.id) {
+                    vizId = parsedRes.id;
+                    console.log(`[Commands] renderPrintDashboard: Store successful with ID ${vizId}`);
+                }
+            } else {
+                throw new Error(`Failed to store print data: ${res.statusText}`);
+            }
+        } catch (e) {
+            console.error('[Commands] Failed to store print data securely:', e);
+            throw e;
+        }
+
+        let printUrl = `${origin}/index.html?v=${Date.now()}&outlook=true&route=print-dashboard`;
+        if (vizId) {
+            printUrl += `&vizId=${vizId}`;
+        }
+        
+        console.log(`[Commands] renderPrintDashboard: Opening printUrl: ${printUrl}`);
+        if (Office.context.ui && Office.context.ui.displayDialogAsync) {
+            await new Promise<void>((resolve) => {
+                Office.context.ui.displayDialogAsync(printUrl, { height: 90, width: 80, displayInIframe: true }, (asyncResult) => {
+                    if (asyncResult.status === Office.AsyncResultStatus.Failed) {
+                        console.error(`[Commands] displayDialogAsync failed: ${asyncResult.error.message}`);
+                        resolve();
+                    } else {
+                        const dialog = asyncResult.value;
+                        dialog.addEventHandler(Office.EventType.DialogEventReceived, (arg: any) => {
+                            if (arg.error === 12006) {
+                                console.log('[Commands] Dialog closed by user.');
+                                resolve();
+                            }
+                        });
+                        dialog.addEventHandler(Office.EventType.DialogMessageReceived, (arg: any) => {
+                            console.log(`[Commands] Dialog sent a message: ${arg.message}`);
+                        });
+                    }
+                });
+            });
+        } else {
+            window.open(printUrl, '_blank');
+        }
+        
+        console.log('[Commands] renderPrintDashboard: Calling final showNotification...');
+        await showNotification(event, "Print Dashboard", "✅ Dashboard ready.");
+        console.log('[Commands] renderPrintDashboard: Finished successfully.');
+    } catch (e: any) {
+        console.error('[Commands] Error calling renderPrintDashboard:', e);
+        await showNotification(event, "Error", `❌ Dashboard Failed: ${e.message || e}`);
+    } finally {
+        console.log('[Commands] renderPrintDashboard: Calling event.completed()...');
         event.completed();
     }
 }
@@ -1059,6 +1444,7 @@ Office.onReady(() => {
     Office.actions.associate('runLazarusModernize', runLazarusModernize);
     Office.actions.associate('ingestProject', ingestProject);
     Office.actions.associate('launchSurveyAssistant', launchSurveyAssistant);
+    Office.actions.associate('renderPrintDashboard', renderPrintDashboard);
 });
 
 // Also attach to window object to satisfy static analysis and older clients
@@ -1071,3 +1457,4 @@ Office.onReady(() => {
 (window as any).runLazarusModernize = runLazarusModernize;
 (window as any).ingestProject = ingestProject;
 (window as any).launchSurveyAssistant = launchSurveyAssistant;
+(window as any).renderPrintDashboard = renderPrintDashboard;

@@ -11,6 +11,7 @@ import {
     OneNotePage,
     BusBar
 } from '../engine/types';
+import { buildAdoDecompositionPrompt, buildSystemContextPrompt, ROUTING_SYSTEM_INSTRUCTIONS, FORMAT_CAPABILITIES_PROMPT } from '../prompts';
 import { AGENT_ALIASES_CONFIG } from '../engine/constants';
 import { AIFeatureMan } from './AIFeatureMan';
 import Distributor from './Distributor';
@@ -432,47 +433,7 @@ export class RoutingService {
     }
 
     public static async decomposeGoalToAdo(goalDescription: string): Promise<any> {
-        const prompt = `
-You are an Agile Portfolio Manager (nexus.strategist) and Program Manager (nexus.architect).
-Decompose the following high-level goal into a SAFe-compliant Azure DevOps (ADO) hierarchy.
-The hierarchy MUST follow this exact structure: Epic -> Feature -> User Story -> Task.
-
-Goal: "${goalDescription}"
-
-REQUIREMENTS:
-1. Epic: Create one Epic that captures the vision of the entire goal.
-2. Features: Identify 2-4 logical Features that represent major components of the Epic.
-3. User Stories: Break each Feature into 2-4 User Stories. Use the format: "As a [persona], I want to [action], so that [value]".
-4. Tasks: Break each User Story into 2-4 concrete, technical, or operational Tasks. These must be the smallest units of work.
-5. Content Quality: Ensure titles are descriptive and descriptions provide clear acceptance criteria or technical steps.
-
-OUTPUT INSTRUCTIONS:
-- You MUST output strictly valid JSON.
-- Do NOT include any explanations, markdown code blocks, or text outside the JSON object.
-- The JSON must match this structure exactly:
-
-{
-  "epic": {
-    "title": "...",
-    "description": "...",
-    "features": [
-      {
-        "title": "...",
-        "description": "...",
-        "stories": [
-          {
-            "title": "...",
-            "description": "...",
-            "tasks": [
-              { "title": "...", "description": "..." }
-            ]
-          }
-        ]
-      }
-    ]
-  }
-}
-`;
+        const prompt = buildAdoDecompositionPrompt(goalDescription);
         
         try {
             // Route C is the high-fidelity route (GPT-4o)
@@ -550,9 +511,7 @@ ${strategy.emailStructure.closingAsk}
     }
 
     public static generateSystemContextPrompt(strategy: SpinResult): string {
-        return `You are assisting the user in applying for a role with the theme: "${strategy.strategy.theme}". 
-        Key talking points: ${strategy.strategy.keywords.join(', ')}.
-        Tone: ${strategy.strategy.tone}.`;
+        return buildSystemContextPrompt(strategy.strategy.theme, strategy.strategy.keywords, strategy.strategy.tone);
     }
 
     public static async ingestSentItem(taskId: string): Promise<void> {
@@ -686,17 +645,12 @@ ${strategy.emailStructure.closingAsk}
             .join('\n');
     }
 
-    public static async getSystemInstructions(target: string): Promise<string> {
+    public static async getSystemInstructions(target: string, action: string = 'DEFAULT'): Promise<string> {
+        const preamble = ROUTING_SYSTEM_INSTRUCTIONS[action] || ROUTING_SYSTEM_INSTRUCTIONS['DEFAULT'];
+        
         return `
---- eRAG & Mind Map Processing Strategy (System Instructions for the User) ---
-Context: XMind and MindManager files ingested into the system serve as the user's "educational RAG" (eRAG). They are not just flat documents; they are highly complex hierarchical algorithms designed to comprehend subject matter (e.g., Concepts -> Tech Stack -> Explanations/Resolutions, though the hierarchy may be completely different depending on the file).
-
-Algorithm Trigger: This is a special and specific algorithm to be used ONLY when the user makes a request to learn something, or when pulling data from eRAG to explain a thing (whether it be a "drill from the stack exchange", a Lazarus project, or a spin for a skill in the "gauntlet"). It is NOT for every semantic search.
-
-Execution Guidelines:
-1. Lineage Tracing: Do not just spit out a flat definition. Attempt to trace the "lineage" within the mind maps. Assemble a path of text/images that walks through the foundational understanding from confusion to resolution. (Note: "Pre-skill" is just one example; the lineage could be anything).
-2. Contextual Alignment: Recognize that these files act as "system instructions" for the user. When generating project strategies or explanations, align your output with the hierarchical mental models established in the eRAG. This allows the user to build upon established mental models.
-3. Foundational Blueprinting: Use the eRAG data to reconstruct the foundational blueprint, helping to bridge the gap between theoretical knowledge and the practical application needed for all tasks.
+${preamble}
+${FORMAT_CAPABILITIES_PROMPT}
 ------------------------------------------------------------------------------
 `;
     }
@@ -757,10 +711,61 @@ Execution Guidelines:
 
     public static async getFocusCanvasEvents(): Promise<any[]> {
         console.log('[RoutingService] Getting Focus Canvas events');
-        // Mocking Graph API call
-        return [
-            { id: 'f1', subject: 'Focus: Deep Work', start: '2023-10-27T09:00:00Z', end: '2023-10-27T11:00:00Z', extendedProperties: { 'Nexus.Focus.Category': 'Deep Work' } }
-        ];
+        try {
+            const token = localStorage.getItem(this.STORAGE_KEY_PREFIX + 'microsoft_token');
+            if (!token) return [];
+            
+            // First, get the Focus Canvas Calendar ID
+            const getRes = await fetch(`https://graph.microsoft.com/v1.0/me/calendars?$filter=name eq 'Focus Canvas'`, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (!getRes.ok) return [];
+            
+            const data = await getRes.json();
+            if (!data.value || data.value.length === 0) return [];
+            const focusCanvasId = data.value[0].id;
+            
+            // Get today and next 14 days
+            const targetDateStr = new Date().toISOString().split('T')[0];
+            const start = `${targetDateStr}T00:00:00`;
+            const endDate = new Date();
+            endDate.setDate(endDate.getDate() + 14);
+            const end = `${endDate.toISOString().split('T')[0]}T23:59:59`;
+            
+            const res = await fetch(`https://graph.microsoft.com/v1.0/me/calendars/${focusCanvasId}/calendarView?startDateTime=${start}&endDateTime=${end}&$select=id,subject,start,end,isAllDay,categories&$expand=singleValueExtendedProperties($filter=id eq 'String {00020329-0000-0000-C000-000000000046} Name Nexus.Focus.Category')`, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            
+            if (res.ok) {
+                const eventData = await res.json();
+                return eventData.value.map((ev: any) => {
+                    let extCategory = null;
+                    if (ev.singleValueExtendedProperties && ev.singleValueExtendedProperties.length > 0) {
+                        extCategory = ev.singleValueExtendedProperties[0].value;
+                    }
+                    const category = extCategory || (ev.categories && ev.categories.length > 0 ? ev.categories[0] : null);
+                    
+                    let startDate = ev.start.dateTime;
+                    let endDate = ev.end.dateTime;
+                    if (ev.isAllDay) {
+                        // Keep it as is, or adjust depending on UI usage
+                    }
+                    return {
+                        id: ev.id,
+                        subject: ev.subject,
+                        start: startDate,
+                        end: endDate,
+                        category: category,
+                        isAllDay: ev.isAllDay,
+                        extendedProperties: { 'Nexus.Focus.Category': category }
+                    };
+                });
+            }
+            return [];
+        } catch (e) {
+            console.error('[RoutingService] Error fetching Focus Canvas events:', e);
+            return [];
+        }
     }
 
     public static async createFocusBlock(subject: string, start: string, end: string, category: string): Promise<string> {

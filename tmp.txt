@@ -1,0 +1,15 @@
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Mail
+Import-Module Microsoft.Graph.Calendar
+Import-Module Microsoft.Graph.Groups
+Import-Module Microsoft.Graph.Groups
+Import-Module Microsoft.Graph.Users
+Import-Module Microsoft.Graph.Mail

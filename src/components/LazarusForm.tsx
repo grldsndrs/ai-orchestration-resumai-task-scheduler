@@ -14,8 +14,6 @@ export default function LazarusForm() {
     const [decayAnalysis, setDecayAnalysis] = useState<any>(null);
     const [modernizationPlan, setModernizationPlan] = useState<any>(null);
     const [auditLog, setAuditLog] = useState<string[]>([]);
-    const [manualPrompt, setManualPrompt] = useState<string | null>(null);
-    const [manualActionType, setManualActionType] = useState<string | null>(null);
 
     useEffect(() => {
         const init = async () => {
@@ -71,17 +69,9 @@ export default function LazarusForm() {
     const handleAnalyzeDecay = async () => {
         if (!legacyCode.trim()) return;
         setIsProcessing(true);
-        setManualPrompt(null);
         try {
             const analysis = await AIFeatureMan.getInstance().performResurrection(legacyCode);
             
-            if (analysis && analysis.instruction === 'DELEGATE_TO_CLIENT') {
-                setManualPrompt(analysis.prompt || null);
-                setManualActionType('DECAY_ANALYSIS');
-                setIsProcessing(false);
-                return;
-            }
-
             setDecayAnalysis(analysis);
             await saveState(legacyCode, analysis, modernizationPlan);
             setActiveTab('plan');
@@ -169,77 +159,6 @@ export default function LazarusForm() {
 
             {/* Form Body */}
             <div className="flex-1 overflow-auto p-6">
-                {manualPrompt && (
-                    <div className="mb-6 animate-in fade-in slide-in-from-top-4 duration-500">
-                        <div className="bg-amber-50 border-2 border-amber-200 rounded-xl p-5 shadow-sm">
-                            <div className="flex items-start gap-4">
-                                <div className="bg-amber-100 p-2 rounded-full text-amber-600">
-                                    <AlertCircle size={24} />
-                                </div>
-                                <div className="flex-1">
-                                    <h3 className="text-lg font-bold text-amber-900 mb-1">AI Quota Exhausted: Manual Action Required</h3>
-                                    <p className="text-sm text-amber-800 mb-4">
-                                        Our primary AI routes are currently cooling down. To avoid delay, please use this prompt with <b>Microsoft Copilot</b> or another LLM and paste the result below.
-                                    </p>
-                                    
-                                    <div className="bg-white border border-amber-200 rounded-lg p-3 mb-4">
-                                        <p className="text-[10px] font-bold text-amber-600 uppercase mb-2">Prompt to Copy</p>
-                                        <textarea 
-                                            className="w-full text-xs font-mono text-slate-700 bg-slate-50 p-3 rounded border border-slate-200 resize-y min-h-[120px] max-h-64 custom-scrollbar focus:outline-none focus:ring-1 focus:ring-amber-500"
-                                            value={manualPrompt || ''}
-                                            onChange={(e) => setManualPrompt(e.target.value)}
-                                        />
-                                        <button 
-                                            onClick={() => navigator.clipboard.writeText(manualPrompt)}
-                                            className="mt-3 w-full flex items-center justify-center gap-2 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-sm transition-colors"
-                                        >
-                                            <CheckCircle size={16} />
-                                            Copy Prompt for Copilot
-                                        </button>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <p className="text-[10px] font-bold text-amber-600 uppercase">Paste AI Result (JSON)</p>
-                                        <textarea 
-                                            className="w-full h-32 p-3 text-xs font-mono border border-amber-200 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
-                                            placeholder="Paste the JSON response from Copilot here..."
-                                            onChange={async (e) => {
-                                                const val = e.target.value;
-                                                if (!val.trim()) return;
-                                                try {
-                                                    setIsProcessing(true);
-                                                    const response = await fetch('/api/process/receive-delegate', {
-                                                        method: 'POST',
-                                                        headers: { 'Content-Type': 'application/json' },
-                                                        body: JSON.stringify({ rawText: val, expectedType: manualActionType })
-                                                    });
-                                                    const data = await response.json();
-                                                    
-                                                    if (data.status === 'SUCCESS') {
-                                                        const parsed = data.data;
-                                                        if (manualActionType === 'DECAY_ANALYSIS') {
-                                                            setDecayAnalysis(parsed);
-                                                            await saveState(legacyCode, parsed, modernizationPlan);
-                                                            setActiveTab('plan');
-                                                        }
-                                                        
-                                                        setManualPrompt(null);
-                                                        setManualActionType(null);
-                                                    }
-                                                } catch (err) {
-                                                    // Silent fail on partial typing
-                                                } finally {
-                                                    setIsProcessing(false);
-                                                }
-                                            }}
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
                 {activeTab === 'legacy' && (
                     <div className="h-full flex flex-col">
                         <label className="text-sm font-semibold text-slate-700 mb-2">Legacy Code (Body)</label>

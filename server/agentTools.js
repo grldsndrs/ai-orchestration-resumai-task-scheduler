@@ -50,7 +50,7 @@ export const agentTools = {
     }
   },
   scan_vso: async () => {
-    const organization = process.env.VSO_ORG || 'grldsndrs';
+    const organization = process.env.VSO_ORG || 'redacted-org';
     const pat = process.env.VSO_KEY;
     if (!pat) return JSON.stringify({ error: "MISSING_VSO_KEY", details: "Agent cannot see VSO repos." });
     

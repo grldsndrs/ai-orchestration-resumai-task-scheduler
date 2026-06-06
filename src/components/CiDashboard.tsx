@@ -464,7 +464,7 @@ const CiDashboard: React.FC<CiDashboardProps> = ({ mode, onResultsUpdate, onNavi
              updateResults([...newResults]);
         };
 
-        const promises = [];
+        const promises: Promise<void>[] = [];
         for (let i = 0; i < BATCH_SIZE; i++) {
             promises.push(processRequest(i));
         }

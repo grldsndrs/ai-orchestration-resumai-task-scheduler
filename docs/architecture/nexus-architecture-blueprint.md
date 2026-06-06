@@ -11,6 +11,8 @@ The MSA Nexus add-in transcends simple email enhancement. It transforms Outlook 
 *   **Goal Execution:** Translating high-level objectives into scheduled, actionable tasks.
 *   **Professional Identity:** Maintaining and updating professional profiles and portfolios.
 *   **Project Evolution:** Coordinating complex, multi-step workflows (e.g., JAS, Lazarus).
+*   **Background Autonomous Scheduling:** A multi-process backend topology containing `workerService` (email intake) and `schedulerDaemon` (autonomous Calendar management).
+*   **Application Physics Engine (Scheduler Daemon):** An algorithmic burnout-preventer that treats time as a discrete resource block (`BusBar`) applying constraints based on AI-extracted Voltage (Priority), Amperage (Duration with Pessimistic Buffers), and Gravity (Time of Day preferences). This system maps parsed Todo items natively onto the Outlook Calendar autonomously via background loops.
 
 ### Architectural Synthesis
 To achieve this, the architecture seamlessly blends:
@@ -41,6 +43,7 @@ To bypass the limitations of the new Outlook (Monarch) client—specifically the
     *   The backend processes the email and generates a **new** email deposited directly into a dedicated Nexus folder (e.g., `_Nexus_JAS` or `_Nexus_Projects`).
     *   This new system-generated email contains a styled HTML "Status Card" prepended to the original thread.
     *   **Categories** (e.g., `MSA: JAS`) are applied to the new item for quick visual scanning in the folder list.
+    *   **Native Flagging:** For items requiring processing quarantine, the system utilizes native Outlook message **Flags** (`flagStatus === 'flagged'`) and specific subfolders rather than legacy extended properties. This prevents infinite unpin/re-pin looping loops and message modification spamming.
 *   **Result:** The original inbox remains clean. The dedicated folders act as Kanban boards filled with "Living Documents"—emails that natively display their AI-generated status and next steps right in the Outlook reading pane.
 
 ### 3. The Taskpane (The Contextual Workbench)
@@ -81,3 +84,35 @@ To bypass the limitations of the new Outlook (Monarch) client—specifically the
 1.  **Forward-to-Persona Engine:** Implement the backend ingestion logic to process forwarded emails, generate the HTML Status Card wrapper, deposit the "Living Document" into dedicated folders, and apply Graph API Categories.
 2.  **Graph API Deepening:** Expand Graph API services to interact with Outlook Calendar (Events) and Tasks (To Do).
 3.  **Workflow Orchestration:** Build the UI flows for converting emails to tasks, scheduling focus time based on Life Foci, and generating application drafts directly into the Outlook compose window.
+
+---
+
+## 5. The Native State Graph (LangGraph Alternative)
+
+While formal AI state-machine libraries (e.g., LangGraph JS) are standard for complex agent orchestration, introducing them into this environment creates synchronization risks. LangGraph excels at managing state in memory or dedicated persistence layers (like Redis/Postgres). However, our architecture requires **high resilience without a third-party state engine that might lose sync with MS Graph upon server restarts.**
+
+### The MS Exchange-as-a-Database Paradigm
+To architect the Chain/Graph execution for multi-step goals without breaking Exchange quotas or constraints, we treat Microsoft Exchange itself as the database. The agentic state is inherently stored in the folders, categories, and extended properties of emails and tasks, forming a robust distributed graph.
+
+#### 1. Forward Linkage (Goal -> Child Items)
+To link spawned AI tasks or sub-events back to a parent "Goal" item, we utilize the property decision matrix:
+*   **For To-Do Tasks:** We strictly use the native `linkedResource` collection for lineage, pointing the task back to the parent Goal's WebLink or ID.
+*   **For Mail & Calendar Items (or MAPI Tasks):** To conserve custom `openTypeExtension` quota, we hijack standard MAPI string fallbacks for Goal ID tracking:
+    *   Billing Information (Mapped as `String 0x8535`)
+    *   Mileage (Mapped as `String 0x8534`)
+    *   Companies (Mapped as `String 0x3A16`)
+    By injecting the Parent Goal ID into Billing Information, it acts as a permanent, indexable relational key on the child item without consuming any dynamic named property quota.
+
+#### 2. State Preservation (Search Folders)
+Moving items between physical Exchange folders incurs massive synchronization overhead. Instead, we preserve active state by utilizing native Search Folders mapping to specific categories or flag statuses:
+*   Apply a native Category (validated against the Master Category List).
+*   Update the Flag Request (`PR_FLAG_REQUEST`) to "In-Progress".
+The Search Folders automatically aggregate these states in Outlook, ensuring state preservation matches the user's active view.
+
+#### 3. Reverse Propagation via Polling (Child Items -> Goal)
+When the AI or Human completes a child task, the system bubbles up that completion to the parent Goal draft via the backend polling loops (`WorkerService` / `SchedulerDaemon`).
+*   **Polling Queries:** The system periodically loops over active items running Graph API delta queries or periodic checks:
+    *   **Tasks:** Filter where status `eq 'completed'` (or `Integer 0x8101`).
+    *   **Flagged Emails:** Filter based on `PR_FLAG_STATUS` (`Integer 0x1090 = Complete/Cleared`) and `PR_FLAG_COMPLETE_TIME` (`SystemTime 0x1092`).
+    *   **Calendar Events:** Query events where the end time has passed and our Goal ID is present in Billing Information (`String 0x8535`).
+*   **The Write-Back (Stale Data Avoidance Constraint):** When returning propagated status to the parent Goal item (e.g., updating the body to say *"Progress: 2 of 4 tasks complete"*), the script executes a fresh `GET` to obtain the latest `changeKey` (ETag) of the Goal draft. This avoids `412 ErrorIrresolvableConflict` errors when multiple child tasks are completed in rapid succession, successfully mutating the Graph without causing collision locks.

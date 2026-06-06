@@ -1,6 +1,23 @@
 import { SecurePipeline } from './securePipeline.js';
+import { marked } from 'marked';
+marked.use({ breaks: true, gfm: true });
 
 export class GraphUtility {
+    /**
+     * Persists ETag/changeKey internally to establish the Origin Decision Matrix (AI vs Human edits).
+     */
+    static logModification(data) {
+        if (!global.aiChangeKeys) {
+            global.aiChangeKeys = new Map();
+        }
+        if (data && data.id) {
+            const etag = data['@odata.etag'] || data.changeKey;
+            if (etag) {
+                global.aiChangeKeys.set(data.id, etag);
+            }
+        }
+    }
+
     /**
      * Retrieves an App-Only Token using the Client Credentials Flow.
 
@@ -68,11 +85,14 @@ export class GraphUtility {
     static async createLivingDocumentAppOnly(accessToken, userId, folderId, subject, bodyHtml, categories = []) {
         console.log(`[GraphUtility] (AppOnly) Creating living document: ${subject} for ${userId} in folder: ${folderId}`);
         
+        // Ensure bodyHtml is converted from Markdown if it isn't already HTML
+        const content = (bodyHtml.includes('<html') || bodyHtml.includes('<div') || bodyHtml.includes('<p>') || bodyHtml.includes('<br>')) ? bodyHtml : marked.parse(bodyHtml);
+        
         const payload = {
             subject: subject,
             body: {
                 contentType: "html",
-                content: bodyHtml
+                content: content
             },
             categories: categories,
             isRead: false,
@@ -111,12 +131,16 @@ export class GraphUtility {
         // Fast-path: Check if the token is ALREADY a valid Graph token natively
         // This solves the "Fallback token is an opaque Ew token" issue.
         try {
-            const meRes = await fetch('https://graph.microsoft.com/v1.0/me?$select=id', {
+            // MUST ping a mail-scoped endpoint, not just /me, because unexchanged SSO tokens 
+            // might have basic user.read profile access but will fail on mail operations.
+            const meRes = await fetch('https://graph.microsoft.com/v1.0/me/mailFolders/inbox?$select=id', {
                 headers: { 'Authorization': `Bearer ${bootstrapToken}` }
             });
             if (meRes.ok) {
-                console.log(`[GraphUtility] Token works directly with Graph API (status OK). Skipping OBO exchange.`);
+                console.log(`[GraphUtility] Token works directly with Graph API Mail scopes (status OK). Skipping OBO exchange.`);
                 return bootstrapToken;
+            } else {
+                console.warn(`[GraphUtility] Graph Mail check failed with status: ${meRes.status}`);
             }
         } catch (e) {
             console.warn(`[GraphUtility] Graph check failed, proceeding to OBO analysis:`, e.message);
@@ -124,7 +148,7 @@ export class GraphUtility {
 
         // Hard Block for Legacy MSA Identity Tokens (Must be before JWT heuristic)
         if (bootstrapToken.startsWith('Ew')) {
-            console.error(`[GraphUtility] OBO blocked: Legacy MSA Identity Token detected (Ew...) and direct Graph ping failed.`);
+            console.error(`[GraphUtility] OBO blocked: Legacy MSA Identity Token detected (Ew...) and direct Graph ping failed. Token prefix: ${bootstrapToken.substring(0, 20)}`);
             throw new Error('OBO_INCOMPATIBLE_MSA_TOKEN');
         }
 
@@ -244,7 +268,7 @@ export class GraphUtility {
         const currentBodyHtml = draft.body?.content || '';
 
         // 2. Format the AI output and create the status block
-        const formattedOutput = aiOutput.replace(/\n/g, '<br/>');
+        const formattedOutput = marked.parse(aiOutput);
         const statusBlock = `
             <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f3f2f1; border-left: 4px solid #0078d4; padding: 12px; margin-bottom: 20px; border-radius: 4px;">
                 <h3 style="margin-top: 0; color: #0078d4; font-size: 16px;">Nexus AI Status</h3>
@@ -302,7 +326,13 @@ export class GraphUtility {
     /**
      * Updates an existing message's properties.
      */
-    static async updateMessage(accessToken, messageId, payload) {
+    static async updateMessage(accessToken, messageId, payload, retryCount = 0) {
+        if (payload.body && payload.body.contentType === 'html' && payload.body.content) {
+            if (!(payload.body.content.includes('<html') || payload.body.content.includes('<div') || payload.body.content.includes('<p>') || payload.body.content.includes('<br>'))) {
+                payload.body.content = marked.parse(payload.body.content);
+            }
+        }
+        
         const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}`, {
             method: 'PATCH',
             headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
@@ -311,6 +341,15 @@ export class GraphUtility {
         
         if (!res.ok) {
             const errText = await res.text();
+            if (res.status === 412 && retryCount < 2) {
+                console.warn(`[GraphUtility] 412 Conflict on updateMessage. Refetching message to resolve ChangeKey mismatch...`);
+                try {
+                    const freshItem = await this.getMessage(accessToken, messageId);
+                    return await this.updateMessage(accessToken, freshItem.id, payload, retryCount + 1);
+                } catch (e) {
+                    console.error(`[GraphUtility] Refetch failed: ${e.message}`);
+                }
+            }
             throw new Error(`Failed to update message: ${res.status} ${errText}`);
         }
         return res.json();
@@ -334,7 +373,7 @@ export class GraphUtility {
     /**
      * Moves a message to a destination folder.
      */
-    static async moveMessage(accessToken, messageId, destinationFolderId) {
+    static async moveMessage(accessToken, messageId, destinationFolderId, retryCount = 0) {
         const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}/move`, {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
@@ -343,6 +382,15 @@ export class GraphUtility {
         
         if (!res.ok) {
             const errText = await res.text();
+            if (res.status === 412 && retryCount < 2) {
+                console.warn(`[GraphUtility] 412 Conflict on moveMessage. Refetching message to resolve ChangeKey mismatch...`);
+                try {
+                    const freshItem = await this.getMessage(accessToken, messageId);
+                    return await this.moveMessage(accessToken, freshItem.id, destinationFolderId, retryCount + 1);
+                } catch (e) {
+                    console.error(`[GraphUtility] Refetch failed: ${e.message}`);
+                }
+            }
             throw new Error(`Failed to move message: ${res.status} ${errText}`);
         }
         return res.json();
@@ -352,8 +400,9 @@ export class GraphUtility {
      * Adds an HTML item attachment to a message to act as a Post/Report.
      */
     static async addHtmlItemAttachment(accessToken, messageId, attachmentName, bodyHtml) {
+        const content = (bodyHtml.includes('<html') || bodyHtml.includes('<div') || bodyHtml.includes('<p>') || bodyHtml.includes('<br>')) ? bodyHtml : marked.parse(bodyHtml);
         // Outlook file attachment is much safer than itemAttachment
-        const base64Content = Buffer.from(bodyHtml, 'utf8').toString('base64');
+        const base64Content = Buffer.from(content, 'utf8').toString('base64');
         const payload = {
             "@odata.type": "#microsoft.graph.fileAttachment",
             "name": `${attachmentName.replace(/[^a-zA-Z0-9_\-\s]/g, '_')}.html`,
@@ -377,7 +426,7 @@ export class GraphUtility {
     /**
      * Creates a draft reply with the AI output.
      */
-    static async createDraftReply(accessToken, messageId, aiOutput) {
+    static async createDraftReply(accessToken, messageId, htmlContent) {
         // Step 1: Create the draft reply
         const createRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}/createReply`, {
             method: 'POST',
@@ -392,8 +441,7 @@ export class GraphUtility {
         const draftMessage = await createRes.json();
         
         // Step 2: Patch the draft message with our AI output
-        // Convert the text output to simple HTML by replacing newlines with <br/>
-        const commentHtml = `<div><strong>[Nexus Draft]</strong><br/><br/>${aiOutput.replace(/\n/g, '<br/>')}</div><br/><hr/>`;
+        const commentHtml = `${htmlContent}<br/><hr/>`;
         const currentBody = draftMessage.body?.content || '';
         
         const patchRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${draftMessage.id}`, {
@@ -468,6 +516,9 @@ export class GraphUtility {
     static async createLivingDocument(accessToken, folderId, subject, bodyHtml, categories = [], customExtendedProps = {}, attachments = [], overrideSenderEmail = null) {
         console.log(`[GraphUtility] Creating living document: ${subject} in folder: ${folderId}`);
         
+        // Ensure bodyHtml is converted from Markdown if it likely contains it
+        const content = (bodyHtml.includes('<html') || bodyHtml.includes('<div') || bodyHtml.includes('<p>') || bodyHtml.includes('<br>')) ? bodyHtml : marked.parse(bodyHtml);
+        
         const singleValueExtendedProperties = [
             {
                 id: "Integer 0x0E07", // PR_MESSAGE_FLAGS
@@ -507,7 +558,7 @@ export class GraphUtility {
             from: outEmail ? { emailAddress: { address: outEmail, name: outName } } : undefined,
             body: {
                 contentType: "html",
-                content: bodyHtml
+                content: content
             },
             categories: categories,
             isRead: false,
@@ -553,6 +604,7 @@ export class GraphUtility {
         }
 
         const data = await res.json();
+        GraphUtility.logModification(data);
         
         // Register the command in the whitelist AFTER creation using the native timestamp
         SecurePipeline.registerCommand(subject, bodyHtml, { 
@@ -723,18 +775,72 @@ export class GraphUtility {
         throw new Error("Default task list not found (App-Only). This is a hard failure.");
     }
 
+    static async getTask(accessToken, listId, taskId) {
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}`, {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        if (!res.ok) {
+            const err = await res.text();
+            throw new Error(`Failed to get task ${taskId}: ${res.status} ${err}`);
+        }
+        return await res.json();
+    }
+
+    static async addChecklistItem(accessToken, listId, taskId, displayName) {
+        const payload = {
+            displayName
+        };
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}/checklistItems`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${accessToken}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            const err = await res.text();
+            throw new Error(`Failed to create checklist item: ${res.status} ${err}`);
+        }
+        return await res.json();
+    }
+
     /**
      * Creates a task in the specified To Do list
      */
-    static async createTask(accessToken, listId, title, bodyContent, categories = [], contentType = "text") {
+    static async createTask(accessToken, listId, title, bodyContent, categories = [], contentType = "html", customProperties = {}, importance = "normal", breadcrumb = null) {
+        // We unconditionally convert Markdown/Text to HTML to ensure rich text support in Outlook/To-Do
+        let finalContent = (bodyContent && (bodyContent.includes('<html') || bodyContent.includes('<div') || bodyContent.includes('<p>') || bodyContent.includes('<br>'))) ? bodyContent : marked.parse(bodyContent || '');
+        let finalContentType = 'html';
+
         const payload = {
             title: title,
+            importance: importance,
             body: {
-                contentType: contentType,
-                content: bodyContent
+                contentType: finalContentType,
+                content: finalContent
             },
             categories: categories
         };
+        
+        if (customProperties && Object.keys(customProperties).length > 0) {
+            payload.extensions = [
+                {
+                    "@odata.type": "microsoft.graph.openTypeExtension",
+                    "extensionName": "com.nexus.lineage",
+                    ...customProperties
+                }
+            ];
+        }
+        if (breadcrumb) {
+            if (!payload.extensions) payload.extensions = [];
+            payload.extensions.push({
+                "@odata.type": "microsoft.graph.openTypeExtension",
+                "extensionName": "com.nexus.aistate",
+                ...breadcrumb
+            });
+        }
+
         let res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks`, {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
@@ -760,9 +866,10 @@ export class GraphUtility {
         }
         
         const data = await res.json();
+        GraphUtility.logModification(data);
         
         // Register the command in the whitelist AFTER creation using the native timestamp
-        SecurePipeline.registerCommand(title, bodyContent, { 
+        SecurePipeline.registerCommand(title, finalContent, { 
             categories: payload.categories || [],
             createdDateTime: data.createdDateTime,
             title: title,
@@ -770,6 +877,47 @@ export class GraphUtility {
         });
         
         return data;
+    }
+
+    /**
+     * Adds a linked resource to a task
+     */
+    static async addLinkedResource(accessToken, listId, taskId, applicationName, displayName, externalId, webUrl) {
+        const payload = {
+            applicationName: applicationName,
+            displayName: displayName,
+            externalId: externalId,
+            webUrl: webUrl
+        };
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}/linkedresources`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${accessToken}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            const err = await res.text();
+            throw new Error(`Failed to add linked resource: ${res.status} ${err}`);
+        }
+        return await res.json();
+    }
+
+    static async getMessageByInternetId(accessToken, internetMessageId) {
+        let cleanId = internetMessageId.replace(/^<|>$/g, ''); // Ensure no wrapping angle brackets explicitly
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages?$filter=internetMessageId eq '<${cleanId}>'&$select=id,internetMessageId,subject,parentFolderId,isDraft&$top=1`, {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        if (!res.ok) {
+            const err = await res.text();
+            throw new Error(`Failed to get message by internetMessageId: ${res.status} ${err}`);
+        }
+        const data = await res.json();
+        if (!data.value || data.value.length === 0) {
+            throw new Error('404 Not Found');
+        }
+        return data.value[0];
     }
 
     static async getMessage(accessToken, messageId) {
@@ -784,10 +932,73 @@ export class GraphUtility {
     }
 
     /**
+     * Accepts a meeting request.
+     */
+    static async acceptMeetingRequest(accessToken, messageId, comment = '') {
+        // Find the event ID for the meeting request
+        const eventRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}/microsoft.graph.eventMessage/event?$select=id`, {
+            headers: {
+                'Authorization': `Bearer ${accessToken}`
+            }
+        });
+        
+        if (!eventRes.ok) {
+            const err = await eventRes.text();
+            throw new Error(`Failed to fetch event for meeting request: ${eventRes.status} ${err}`);
+        }
+        const eventData = await eventRes.json();
+        
+        if (!eventData || !eventData.id) {
+            throw new Error('Event ID not found on meeting request message.');
+        }
+
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/events/${eventData.id}/accept`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${accessToken}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                sendResponse: !!comment,
+                comment: comment
+            })
+        });
+        if (!res.ok && res.status !== 202) {
+            const err = await res.text();
+            throw new Error(`Failed to accept meeting request: ${res.status} ${err}`);
+        }
+    }
+
+    /**
+     * Adds a file attachment string to a task
+     */
+    static async addTaskAttachment(accessToken, listId, taskId, name, contentType, contentString) {
+        const payload = {
+            "@odata.type": "#microsoft.graph.taskFileAttachment",
+            "name": name,
+            "contentType": contentType,
+            "contentBytes": Buffer.from(contentString, 'utf8').toString('base64')
+        };
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}/attachments`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${accessToken}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            const err = await res.text();
+            throw new Error(`Failed to add task attachment: ${res.status} ${err}`);
+        }
+        return await res.json();
+    }
+
+    /**
      * Gets messages from a specific mail folder.
      */
     static async getMessagesFromFolder(accessToken, folderId) {
-        const res = await fetch(`https://graph.microsoft.com/v1.0/me/mailFolders/${folderId}/messages?$top=50&$select=id,subject,body,categories,createdDateTime,isDraft,singleValueExtendedProperties&$expand=singleValueExtendedProperties($filter=id eq 'SystemTime 0x0F02' or id eq 'String {00020329-0000-0000-C000-000000000046} Name NexusDependencyIds')`, {
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/mailFolders/${folderId}/messages?$top=50&$select=id,internetMessageId,conversationId,subject,body,categories,createdDateTime,isDraft,flag,webLink,singleValueExtendedProperties&$expand=singleValueExtendedProperties($filter=id eq 'SystemTime 0x0F02' or id eq 'String {00020329-0000-0000-C000-000000000046} Name NexusDependencyIds' or id eq 'String {00020329-0000-0000-C000-000000000046} Name NexusOriginalFolderId')`, {
             headers: { 
                 'Authorization': `Bearer ${accessToken}`,
                 'Cache-Control': 'no-cache, no-store, must-revalidate',
@@ -801,6 +1012,62 @@ export class GraphUtility {
         }
         const data = await res.json();
         return data.value;
+    }
+
+    /**
+     * Gets all messages in a conversation / email thread.
+     */
+    static async getConversationMessages(accessToken, conversationId) {
+        if (!conversationId) return [];
+        const filterStr = `conversationId eq '${conversationId}'`;
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages?$filter=${encodeURIComponent(filterStr)}&$select=id,internetMessageId,conversationId,subject,body,hasAttachments,createdDateTime`, {
+            headers: { 
+                'Authorization': `Bearer ${accessToken}`,
+                'Cache-Control': 'no-cache, no-store, must-revalidate',
+                'Pragma': 'no-cache'
+            },
+            cache: 'no-store'
+        });
+        if (!res.ok) {
+            console.error(`[GraphUtility] Failed to get conversation messages for ${conversationId}: ${res.status}`);
+            return [];
+        }
+        const data = await res.json();
+        const messages = data.value || [];
+        // Sort chronologically in JavaScript
+        return messages.sort((a, b) => new Date(a.createdDateTime || 0) - new Date(b.createdDateTime || 0));
+    }
+
+    static async getNexusDrafts(accessToken) {
+        const expandClause = "singleValueExtendedProperties($filter=id eq 'SystemTime 0x0F02' or id eq 'String {00020329-0000-0000-C000-000000000046} Name NexusDependencyIds')";
+        
+        let nextLink = `https://graph.microsoft.com/v1.0/me/mailFolders/drafts/messages?$top=100&$select=id,internetMessageId,conversationId,subject,body,categories,createdDateTime,isDraft,flag,webLink,singleValueExtendedProperties,hasAttachments&$expand=${encodeURIComponent(expandClause)}&$orderby=createdDateTime desc`;
+        let allDrafts = [];
+
+        while (nextLink) {
+            const res = await fetch(nextLink, {
+                headers: { 
+                    'Authorization': `Bearer ${accessToken}`,
+                    'Cache-Control': 'no-cache, no-store, must-revalidate',
+                    'Pragma': 'no-cache'
+                },
+                cache: 'no-store'
+            });
+            
+            if (!res.ok) {
+                const errText = await res.text();
+                throw new Error(`Failed to get Nexus drafts: ${res.status} ${errText}`);
+            }
+            
+            const data = await res.json();
+            if (data.value && data.value.length > 0) {
+                allDrafts = allDrafts.concat(data.value);
+            }
+            nextLink = data['@odata.nextLink'] || null;
+        }
+        
+        // Return all drafts as requested by the user, not just those with NexusDependencyIds
+        return allDrafts;
     }
 
     /**
@@ -824,56 +1091,144 @@ export class GraphUtility {
      * Gets pending tasks from the specified To Do list
      */
     static async getPendingTasks(accessToken, listId) {
-        const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks?$filter=status ne 'completed'`, {
-            headers: { 'Authorization': `Bearer ${accessToken}` }
-        });
-        if (!res.ok) {
-            const errText = await res.text();
-            throw new Error(`Failed to get pending tasks: ${res.status} ${errText}`);
+        let nextLink = `https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks?$top=100&$filter=status ne 'completed'&$expand=extensions($filter=id eq 'com.nexus.lineage')&$orderby=lastModifiedDateTime desc`;
+        let allTasks = [];
+        while (nextLink) {
+            const res = await fetch(nextLink, {
+                headers: { 'Authorization': `Bearer ${accessToken}` }
+            });
+            if (!res.ok) {
+                const errText = await res.text();
+                throw new Error(`Failed to get pending tasks: ${res.status} ${errText}`);
+            }
+            const data = await res.json();
+            if (data.value && data.value.length > 0) {
+                allTasks = allTasks.concat(data.value);
+            }
+            nextLink = data['@odata.nextLink'] || null;
         }
-        const data = await res.json();
-        return data.value;
+        return allTasks;
     }
 
     /**
      * Gets pending tasks from the specified To Do list using App-Only token
      */
     static async getPendingTasksAppOnly(appOnlyToken, userId, listId) {
-        const res = await fetch(`https://graph.microsoft.com/v1.0/users/${userId}/todo/lists/${listId}/tasks?$filter=status ne 'completed'`, {
-            headers: { 'Authorization': `Bearer ${appOnlyToken}` }
-        });
-        if (!res.ok) {
-            const errText = await res.text();
-            throw new Error(`Failed to get pending tasks (App-Only): ${res.status} ${errText}`);
+        let nextLink = `https://graph.microsoft.com/v1.0/users/${userId}/todo/lists/${listId}/tasks?$top=100&$filter=status ne 'completed'&$expand=extensions($filter=id eq 'com.nexus.lineage')&$orderby=lastModifiedDateTime desc`;
+        let allTasks = [];
+        while (nextLink) {
+            const res = await fetch(nextLink, {
+                headers: { 'Authorization': `Bearer ${appOnlyToken}` }
+            });
+            if (!res.ok) {
+                const errText = await res.text();
+                throw new Error(`Failed to get pending tasks (App-Only): ${res.status} ${errText}`);
+            }
+            const data = await res.json();
+            if (data.value && data.value.length > 0) {
+                allTasks = allTasks.concat(data.value);
+            }
+            nextLink = data['@odata.nextLink'] || null;
         }
-        const data = await res.json();
-        return data.value;
+        return allTasks;
     }
 
     /**
      * Updates a task in the specified To Do list
      */
-    static async updateTask(accessToken, listId, taskId, updatePayload) {
+    static async patchTaskExtension(accessToken, listId, taskId, extensionName, extensionData) {
+        const payload = {
+            "@odata.type": "microsoft.graph.openTypeExtension",
+            "extensionName": extensionName,
+            ...extensionData
+        };
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}/extensions/${extensionName}`, {
+            method: 'PATCH',
+            headers: {
+                'Authorization': `Bearer ${accessToken}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            if (res.status === 404) {
+                // If the extension does not exist, we POST to create it
+                const postRes = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}/extensions`, {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${accessToken}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(payload)
+                });
+                if (!postRes.ok) {
+                    const postErr = await postRes.text();
+                    throw new Error(`Failed to create task extension ${extensionName}: ${postRes.status} ${postErr}`);
+                }
+                return postRes.json();
+            }
+            const errText = await res.text();
+            throw new Error(`Failed to patch task extension ${extensionName}: ${res.status} ${errText}`);
+        }
+        if (res.status === 204) return true;
+        return res.json();
+    }
+
+    /**
+     * Updates a task in the specified To Do list
+     */
+    static async updateTask(accessToken, listId, taskId, updatePayload, breadcrumb = null) {
+        if (updatePayload.body && updatePayload.body.contentType === 'html' && updatePayload.body.content) {
+            if (!(updatePayload.body.content.includes('<html') || updatePayload.body.content.includes('<div') || updatePayload.body.content.includes('<p>') || updatePayload.body.content.includes('<br>'))) {
+                updatePayload.body.content = marked.parse(updatePayload.body.content);
+            }
+        }
+        
+        // Remove 'extensions' from the payload to avoid API errors during PATCH
+        const patchPayload = { ...updatePayload };
+        delete patchPayload.extensions;
+
         const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}`, {
             method: 'PATCH',
             headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify(updatePayload)
+            body: JSON.stringify(patchPayload)
         });
         if (!res.ok) {
             const errText = await res.text();
             throw new Error(`Failed to update task: ${res.status} ${errText}`);
         }
-        return res.json();
+        const data = await res.json();
+        
+        if (breadcrumb) {
+            try {
+                await this.patchTaskExtension(accessToken, listId, taskId, "com.nexus.aistate", breadcrumb);
+            } catch (extErr) {
+                console.error(`[GraphUtility] Warning: Could not patch extension com.nexus.aistate for task ${taskId}:`, extErr.message);
+            }
+        }
+        
+        GraphUtility.logModification(data);
+        return data;
     }
+
 
     /**
      * Updates a task in the specified To Do list using App-Only token
      */
     static async updateTaskAppOnly(appOnlyToken, userId, listId, taskId, updatePayload) {
+        if (updatePayload.body && updatePayload.body.contentType === 'html' && updatePayload.body.content) {
+            if (!(updatePayload.body.content.includes('<html') || updatePayload.body.content.includes('<div') || updatePayload.body.content.includes('<p>') || updatePayload.body.content.includes('<br>'))) {
+                updatePayload.body.content = marked.parse(updatePayload.body.content);
+            }
+        }
+        
+        const patchPayload = { ...updatePayload };
+        delete patchPayload.extensions;
+
         const res = await fetch(`https://graph.microsoft.com/v1.0/users/${userId}/todo/lists/${listId}/tasks/${taskId}`, {
             method: 'PATCH',
             headers: { 'Authorization': `Bearer ${appOnlyToken}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify(updatePayload)
+            body: JSON.stringify(patchPayload)
         });
         if (!res.ok) {
             const errText = await res.text();
@@ -883,23 +1238,178 @@ export class GraphUtility {
     }
 
     /**
+     * Gets all active tasks from the global Tasks folder with the schema extension
+     */
+    static async getTasks(accessToken) {
+        const defaultListId = await this.getDefaultTaskList(accessToken);
+        let nextLink = `https://graph.microsoft.com/v1.0/me/todo/lists/${defaultListId}/tasks?$top=100&$filter=status ne 'completed'&$expand=extensions($filter=id eq 'com.nexus.TaskExecutionSchema')&$orderby=lastModifiedDateTime desc`;
+        let allTasks = [];
+        
+        while (nextLink) {
+            const res = await fetch(nextLink, {
+                headers: { 'Authorization': `Bearer ${accessToken}` }
+            });
+            if (!res.ok) {
+                const errText = await res.text();
+                throw new Error(`Failed to get global tasks: ${res.status} ${errText}`);
+            }
+            const data = await res.json();
+            if (data.value && data.value.length > 0) {
+                allTasks = allTasks.concat(data.value);
+            }
+            nextLink = data['@odata.nextLink'] || null;
+        }
+        
+        return { tasks: allTasks, listId: defaultListId };
+    }
+
+    /**
+     * Gets all active tasks from all Task Lists
+     */
+    static async getAllTasks(accessToken) {
+        const listsRes = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists`, {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        
+        if (!listsRes.ok) {
+            const errText = await listsRes.text();
+            throw new Error(`Failed to get task lists: ${listsRes.status} ${errText}`);
+        }
+        
+        const listsData = await listsRes.json();
+        let allTasks = [];
+        
+        try {
+            // Explicitly fetch flaggedEmails and assignedToMe lists because graph API may not return them by default
+            const extraLists = ['flaggedEmails', 'assignedToMe'];
+            for (const listName of extraLists) {
+                const extraRes = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listName}`, {
+                    headers: { 'Authorization': `Bearer ${accessToken}` }
+                });
+                if (extraRes.ok) {
+                    const extraList = await extraRes.json();
+                    if (extraList && listsData.value && !listsData.value.some(l => l.id === extraList.id)) {
+                        listsData.value.push(extraList);
+                    }
+                }
+            }
+        } catch(e) {
+            console.log("[GraphUtility] Notice: Could not fetch extra well-known lists (flaggedEmails/assignedToMe)");
+        }
+        
+        if (listsData.value && listsData.value.length > 0) {
+            for (const list of listsData.value) {
+                try {
+                    let nextLink = `https://graph.microsoft.com/v1.0/me/todo/lists/${list.id}/tasks?$top=100&$expand=extensions($filter=id eq 'com.nexus.TaskExecutionSchema')&$orderby=lastModifiedDateTime desc`;
+                    while (nextLink) {
+                        const tasksRes = await fetch(nextLink, {
+                            headers: { 'Authorization': `Bearer ${accessToken}` }
+                        });
+                        
+                        if (!tasksRes.ok) {
+                            console.error(`[GraphUtility] Failed to fetch tasks paginated for list ${list.id}: ${tasksRes.status}`);
+                            break;
+                        }
+                        
+                        const tasksData = await tasksRes.json();
+                        if (tasksData.value && tasksData.value.length > 0) {
+                            allTasks = allTasks.concat(tasksData.value.map(t => ({ ...t, listId: list.id })));
+                        }
+                        nextLink = tasksData['@odata.nextLink'] || null;
+                    }
+                } catch(e) {
+                    console.error(`[GraphUtility] Failed to fetch tasks for list ${list.id}`, e);
+                }
+            }
+        }
+        
+        return { tasks: allTasks };
+    }
+
+    /**
+     * Gets a specific task with the execution schema extension
+     */
+    static async getTaskWithSchema(accessToken, listId, taskId) {
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}?$expand=extensions($filter=id eq 'com.nexus.TaskExecutionSchema')`, {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Failed to get task with schema: ${res.status} ${errText}`);
+        }
+        return await res.json();
+    }
+
+    /**
+     * Sets the execution schema extension on a task (POST - creates it)
+     */
+    static async setTaskSchema(accessToken, listId, taskId, schemaObj) {
+        const payload = {
+            "@odata.type": "microsoft.graph.openTypeExtension",
+            "extensionName": "com.nexus.TaskExecutionSchema",
+            ...schemaObj
+        };
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}/extensions`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${accessToken}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Failed to set task schema: ${res.status} ${errText}`);
+        }
+        return res.json();
+    }
+
+    /**
+     * Patches the execution schema extension on a task (PATCH - updates it)
+     */
+    static async patchTaskSchema(accessToken, listId, taskId, schemaObj) {
+        const payload = {
+            ...schemaObj
+        };
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${taskId}/extensions/com.nexus.TaskExecutionSchema`, {
+            method: 'PATCH',
+            headers: {
+                'Authorization': `Bearer ${accessToken}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+            const errText = await res.text();
+            // If it doesn't exist, we fallback to creating it
+            if (res.status === 404) {
+                return await this.setTaskSchema(accessToken, listId, taskId, schemaObj);
+            }
+            throw new Error(`Failed to patch task schema: ${res.status} ${errText}`);
+        }
+        if (res.status === 204) return true;
+        return res.json();
+    }
+
+    /**
      * Sends an email using an app-only token. 
      * Useful for backend services (like Quota Manager) to notify users.
      */
     static async sendAppMail(toAddress, subject, bodyHtml) {
         const accessToken = await this.getAppOnlyToken();
+        const content = (bodyHtml.includes('<html') || bodyHtml.includes('<div') || bodyHtml.includes('<p>') || bodyHtml.includes('<br>')) ? bodyHtml : marked.parse(bodyHtml);
         const payload = {
             message: {
                 subject: subject,
                 body: {
                     contentType: "html",
-                    content: bodyHtml
+                    content: content
                 },
                 toRecipients: [
                     { emailAddress: { address: toAddress } }
                 ]
             },
-            saveToSentItems: "false"
+            saveToSentItems: false
         };
 
         // For App-Only tokens, /me is not valid. We use the recipient's mailbox to send the email to themselves.
@@ -936,9 +1446,11 @@ export class GraphUtility {
     /**
      * Sends an email.
      */
-    static async sendMail(accessToken, toAddress, subject, bodyHtml) {
+    static async sendMail(accessToken, toAddress, subject, bodyHtml, attachments = []) {
+        const content = (bodyHtml.includes('<html') || bodyHtml.includes('<div') || bodyHtml.includes('<p>') || bodyHtml.includes('<br>')) ? bodyHtml : marked.parse(bodyHtml);
+
         // Register the command in the whitelist before sending
-        SecurePipeline.registerCommand(subject, bodyHtml, { 
+        SecurePipeline.registerCommand(subject, content, { 
             toAddress,
             title: subject,
             subject: subject
@@ -949,14 +1461,24 @@ export class GraphUtility {
                 subject: subject,
                 body: {
                     contentType: "html",
-                    content: bodyHtml
+                    content: content
                 },
                 toRecipients: [
                     { emailAddress: { address: toAddress } }
                 ]
             },
-            saveToSentItems: "true"
+            saveToSentItems: true
         };
+        
+        if (attachments && attachments.length > 0) {
+            payload.message.hasAttachments = true;
+            payload.message.attachments = attachments.map(att => ({
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": att.name,
+                "contentType": att.contentType || 'text/plain',
+                "contentBytes": Buffer.from(att.content).toString('base64')
+            }));
+        }
 
         try {
             const res = await fetch(`https://graph.microsoft.com/v1.0/me/sendMail`, {
@@ -980,5 +1502,147 @@ export class GraphUtility {
             console.error('[GraphUtility] sendMail Error:', error);
             throw error;
         }
+    }
+
+    /**
+     * Gets future calendar events
+     */
+    static async getCalendarEvents(accessToken, startDateStr, endDateStr) {
+        let start = new Date().toISOString();
+        let end = new Date();
+        end.setDate(end.getDate() + 30);
+        end = end.toISOString();
+
+        if (startDateStr) {
+            try { start = new Date(startDateStr).toISOString(); } catch(e) {}
+        }
+        if (endDateStr) {
+            try { 
+                const d = new Date(endDateStr);
+                // To ensure the end date is inclusive if they pass just YYYY-MM-DD
+                if (endDateStr.length <= 10) d.setHours(23, 59, 59, 999);
+                end = d.toISOString(); 
+            } catch(e) {}
+        }
+
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/calendarView?startDateTime=${start}&endDateTime=${end}&$select=subject,start,end,bodyPreview&$top=50`, {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Failed to get calendar events: ${res.status} ${errText}`);
+        }
+        const data = await res.json();
+        return data.value;
+    }
+
+    /**
+     * Gets events from the Nexus Activity Log calendar
+     */
+    static async getActivityLogEvents(accessToken, startDateStr, endDateStr) {
+        let calendarId;
+        try {
+            calendarId = await GraphUtility.getActivityLogCalendarId(accessToken);
+        } catch (e) {
+            console.error("Could not get Activity Log calendar.", e);
+            return [];
+        }
+
+        let start = new Date();
+        start.setDate(start.getDate() - 7); // Default lookback 7 days
+        start = start.toISOString();
+        let end = new Date();
+        end.setDate(end.getDate() + 1);
+        end = end.toISOString();
+
+        if (startDateStr) {
+            try { start = new Date(startDateStr).toISOString(); } catch(e) {}
+        }
+        if (endDateStr) {
+            try { 
+                const d = new Date(endDateStr);
+                if (endDateStr.length <= 10) d.setHours(23, 59, 59, 999);
+                end = d.toISOString(); 
+            } catch(e) {}
+        }
+
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/calendars/${calendarId}/calendarView?startDateTime=${start}&endDateTime=${end}&$select=subject,start,end,bodyPreview,categories&$top=100`, {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        
+        if (!res.ok) {
+            console.warn(`Activity Log calendar view failed: ${res.status}`);
+            return [];
+        }
+        const data = await res.json();
+        return data.value;
+    }
+
+    static async getActivityLogCalendarId(accessToken) {
+        if (global.nexusActivityCalendarId) return global.nexusActivityCalendarId;
+
+        // Fetch user's calendars
+        let res = await fetch('https://graph.microsoft.com/v1.0/me/calendars', {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        if (!res.ok) throw new Error(`Failed to fetch calendars: ${res.status}`);
+        let data = await res.json();
+        let logCalendar = data.value.find(c => c.name === "Nexus Activity Log");
+        
+        if (!logCalendar) {
+            // Create it
+            res = await fetch('https://graph.microsoft.com/v1.0/me/calendars', {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'Nexus Activity Log' })
+            });
+            if (!res.ok) throw new Error(`Failed to create Nexus Activity Log calendar: ${res.status}`);
+            logCalendar = await res.json();
+        }
+
+        global.nexusActivityCalendarId = logCalendar.id;
+        return logCalendar.id;
+    }
+
+    /**
+     * Writes an event to a specialized Ledger Calendar for Event-Sourcing
+     */
+    static async createActivityLogEvent(accessToken, calendarId, subject, bodyHtml, categories = [], breadcrumb = null) {
+        const startDate = new Date();
+        const endDate = new Date(startDate.getTime() + 15 * 60000); // 15 min block
+
+        const payload = {
+            subject: subject,
+            body: {
+                contentType: "html",
+                content: marked.parse(bodyHtml || "")
+            },
+            start: { dateTime: startDate.toISOString(), timeZone: "UTC" },
+            end: { dateTime: endDate.toISOString(), timeZone: "UTC" },
+            categories: categories
+        };
+
+        if (breadcrumb) {
+            payload.extensions = [{
+                "@odata.type": "microsoft.graph.openTypeExtension",
+                "extensionName": "com.nexus.aistate",
+                ...breadcrumb
+            }];
+        }
+
+        const res = await fetch(`https://graph.microsoft.com/v1.0/me/calendars/${calendarId}/events`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Failed to create ledger event: ${res.status} ${errText}`);
+        }
+        
+        const data = await res.json();
+        GraphUtility.logModification(data);
+        return data;
     }
 }

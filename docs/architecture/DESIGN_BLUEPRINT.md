@@ -17,12 +17,12 @@ The system follows a "Velvet Rope" architecture, ensuring secure and controlled 
 
 
 ### 1.3 Application Physics (The Engine)
-- **Role**: The core logic for task scheduling and capacity management.
-- **Implementation**: `server/capacityEngine.js`.
+- **Role**: The core scheduling logic and constraint-solver for task capacity management.
+- **Implementation**: `server/engine/physicsCore.js`, `server/engine/busHydrator.js`, and orchestrated by `server/schedulerDaemon.js`.
 - **Responsibilities**:
-    - Calculating task durations and deadlines.
-    - Managing "Task Blocks" and "Buffer Time".
-    - Interacting with Microsoft Graph API for calendar synchronization.
+    - **Physics Core**: Mathematical constraint solving on the `BusBar` array, utilizing `findStrategicSlot()` to locate collision-free time blocks based on Task Amperage (Duration) and Gravity (Preferred Time).
+    - **Bus Hydrator**: Orchestrating the conversion of raw Microsoft Graph API JSON events into an occupied/available multi-dimensional array matrix.
+    - **Scheduler Daemon**: Background polling loop executing the orchestrational flow of fetching tasks, allocating them to the `BusBar` via the physics core, and committing atomic atomic updates to the Graph API.
 
 
 ## 3. Azure Infrastructure Blueprint
@@ -40,7 +40,7 @@ As per the `AZURE_MIGRATION.md` outline, the implementation will follow these st
 
 1.  **VRP Hardening**: Ensure the Express server correctly handles Azure-specific headers (e.g., `X-Forwarded-For`) and environment variables.
 2.  **CAR Integration**: Finalize the interface between the Express server and the GPT4.0 CLI.
-3.  **Engine Activation**: Enable the Microsoft Graph API integration in `server/capacityEngine.js`.
+3.  **Engine Activation**: Enable the Microsoft Graph API integration in `server/schedulerDaemon.js` explicitly decoupled from frontend operations.
 4.  **WebJob Scaffolding**: Create the background worker scripts for Azure WebJobs.
 
 ## 5. Security & Compliance

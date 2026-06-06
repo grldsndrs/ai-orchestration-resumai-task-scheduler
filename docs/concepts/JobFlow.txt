@@ -1,0 +1,124 @@
+Below is the refined architectural vision for the JD-to-Crystal Resume pipeline, incorporating your corrections on scheduling and RAG composition:
+The Unified RAG Ecosystem
+The "Orchestrator" now classifies the knowledge base into three distinct but interconnected layers within the total RAG:
+eRAG (Learning Layer): Educational mind maps (XMind/MindManager) that establish conceptual hierarchies and lineages of understanding.
+ADO Repos (Execution Layer): Raw evidence of "what has actually been done" (commits, PRs, work items).
+StackExchange (Problem-Solving Layer): Q&A threads and applied knowledge that bridges the gap between theoretical concept (eRAG) and raw code (ADO).
+Refined Workflow Execution
+Phase 1: Ingestion & Intention (The "Glance")
+Action: JD ingestion via _JAS_Pipeline or Add-in button.
+Trigger: MARKET_FORENSICS (routed as QUICK_ANALYSIS to preserve high-tier quotas).
+Phase 2: Management & Persistence (The "Skim")
+Verdict: Ghost Job analysis, Viability, and Company Subtext rendering.
+Scheduling: The user leverages native Outlook features (flags, pinned tasks, or internal scheduling) to manage the opportunity.
+Stability: The raw data is cleaned into a persistent "Living Document".
+Phase 3: Strategic Comparison (The "Orchestrator")
+Deep Cross-Check: The Orchestrator compares the Forensics against the Full RAG (eRAG + ADO + StackExchange).
+Evidence Mapping: Matches "What they are REALLY asking for" (subtext) with "What I can provide" (evidence from ADO/StackExchange).
+Spin Logic: Identifies exactly where to lead with your strengths to mask or bridge strategic gaps.
+Phase 4: Adversarial Honing (The "Crystal Resume")
+The Debate: "Advocate" vs. "Skeptical Recruiter" roles iterate on draft entries.
+Grounding: Every bullet point corresponds to a verifiable item in the Execution (ADO) or Problem-Solving (StackExchange) layers of the RAG.
+Phase 5: Skill Hardening (The "Stack Drills")
+The Tail End: If the Orchestrator identifies a critical skill gap in the JD, it triggers Stack Drills.
+Bridge Strategy: These drills are designed to build up weak skills by leaning on the strong skills already proven in your ADO/StackExchange history.
+Current Assumptions & Validation
+Storage: Office.context.roamingSettings is the source of truth for handoff between Ribbon commands and the Taskpane in the local environment.
+Routing: SUMMARIZE_CONTEXT requests are correctly isolated to Lite models (Route D) to ensure cost-efficiency during the "Skim" phase.
+Handoff: The OfficeFormatService is the primary interface for Phase 4/5 outputs to enter the user's document.
+This architectural alignment ensures that the resume isn't just "well-written," but is a defensible forensic map of your actual capabilities.
+Status: Code base is currently !FROZEN!. No files have been modified. I am standing by for your !UNFREEZE! if you would like me to update the documentation or code to reflect this finalized logic.
+
+I have updated the core documentation to align with the Unified RAG architecture and the expanded workflow requirements.
+Key Documentation Updates:
+Unified RAG Definition (docs/architecture/Architectural-Breakdown.md & docs/workflow_blueprint_v2.md):
+Formally established the hierarchy of the RAG system:
+eRAG (Educational): MindMaps and structured concept learning.
+ADO Repos (Execution): Past project commits and work history (Proof of Work).
+StackExchange (Applied): Q&A threads that bridge technical knowledge with practical execution.
+Workflow Correction (Phase 2):
+Updated the "Skim" phase to prioritize native Microsoft Outlook features (Flagging, Categorizing, 'My Day') for capturing and scheduling work, removing the dependency on automated ADO work item creation in the early triage stage.
+New Phase 6: Skill Reinforcement (The "Stack Drills"):
+Added a final phase to the end-to-end blueprint (docs/workflow_blueprint_v2.md). Once weak skills are identified during Phase 4/5 (Orchestrator/Honing), the system triggers Stack Drills—focused practice sessions leveraging StackExchange items to build up those areas using strongest skills as anchors.
+Architectural Alignment:
+Ensured that the Architectural Breakdown reflects these components, providing a clear "Source of Truth" for future agentic reasoning.
+
+Action Plan: Transitioning to Unified RAG & JD-to-Crystal-Resume Workflow
+1. Backend Ingestion & Multi-Source RAG (Unified RAG)
+Target: server/ragService.js and server/aiExecutor.js
+Changes:
+Metadata Hardening: Update syncStackExchange, syncGitHub, and syncADO to include the sourceType parameter in the metadata (DOCUMENT, STACK_EXCHANGE, REPOSITORY) as required by the AGENTS.md directive.
+Contextual Tagging: Add usageContext tags (e.g., learning for eRAG content, execution for ADO/GitHub, applied for StackExchange) to chunks to help the Orchestrator differentiate between "what I know" (reading) and "what I have done" (execution).
+Dynamic Prompting: Update aiExecutor.js to utilize these sourceType values to trigger the specialized AI personas (Technical Recruiter vs. Senior Code Reviewer) defined in the system notes.
+2. Workflow Refactoring (Phase 2: Automation & Scheduling)
+Target: server/workerService.js
+Changes:
+Decouple ADO Creation: Remove the logic that automatically creates ADO Work Items during initial ingestion.
+Native Outlook Integration: Refactor the worker to support the "Native Capture" model. Instead of moving items to Completed, it will move them to _JAS_Scheduled or _JAS_Pipeline based on the user's manual flagging or folder-dropping action.
+Context Preservation: Ensure forensics output is stored in the email's Extended Properties using the Graph API, allowing the Taskpane to load the AI context instantly upon selection.
+3. Orchestration & Adversarial Honing (Phase 4 & 5)
+Target: server/aiExecutor.js (or a newly created server/strategyService.js)
+Changes:
+The "Deep Comparison" Loop: Implement logic to fetch chunks from all three silos of the Unified RAG (eRAG, ADO, StackExchange) and compare them against JD requirements.
+Adversarial Debate Logic: Orchestrate the multi-pass dialogue between the "Ghostwriter" and the "Skeptical Recruiter" using the Distributor to manage concurrency and rate limits.
+4. Frontend Delivery (Refinery & Stack Drills)
+Target: src/components/Refinery.tsx and src/components/StackDrills.tsx
+Changes:
+The Refinery: Build a high-density, "Technical Dashboard" styled UI (per design_guidelines) to visualize the JD vs. Experience gap analysis.
+Stack Drills: Implement a component that generates targeted drills for weak skill areas. These drills will be programmatically grounded in the user's personal STACK_EXCHANGE RAG data to ensure relevance.
+5. System Instruction Synchronization
+Target: AGENTS.md, AI_INSTRUCTIONS.md
+Changes:
+Update all system notes to define the Unified RAG as the primary source of truth, ensuring the AI never "hallucinates" experience and strictly draws from documented eRAG, ADO, and StackExchange evidence.
+
+To implement the Action Plan: Transitioning to Unified RAG & JD-to-Crystal-Resume Workflow, follow these atomic, step-by-step instructions. These steps are designed to respect the high-fidelity logic of existing features like "Stack Drills" while refactoring the core architecture for the new unified flow.
+Phase 1: Backend Ingestion & Multi-Source RAG
+Goal: Ensure every piece of evidence in the RAG has a clear origin (sourceType) and a defined purpose (usageContext).
+Update server/ragService.js (Metadata Hardening):
+Modify syncStackExchange, syncGitHub, and syncADO to accept an optional metadata object.
+In assimilateText, ensure the metadata object includes sourceType (e.g., DOCUMENT, STACK_EXCHANGE, REPOSITORY) and usageContext (e.g., TECHNICAL_EVIDENCE, SOFT_SKILLS).
+Update the chunking logic to propagate this metadata to every individual vector chunk.
+Update server/aiExecutor.js (Dynamic Triage):
+Locate the TRIAGE action in executeAiRequest (or where the prompt is constructed).
+Implement a logic gate that reads metadata.sourceType.
+Rule: If sourceType === 'STACK_EXCHANGE', append a directive to the system prompt: "Act as a Technical Interviewer. Extract applied problem-solving evidence from this Q&A thread."
+Rule: If sourceType === 'REPOSITORY', append: "Act as a Senior Code Reviewer. Extract architectural decisions and coding patterns."
+Implement server/vectorQueryService.js (Multi-Silo Fetch):
+Create a new service dedicated to querying the RAG with silo-awareness.
+Add a method queryUnifiedRAG(jdQuery, silos) that executes parallel searches against eRAG, ADO, and StackExchange, returning a structured object keyed by silo.
+Phase 2: Workflow Refactoring (Automation & Scheduling)
+Goal: Move from "Aggressive Sync" to "Intelligent Capture" to avoid context-switching.
+Refactor server/workerService.js (Decoupling ADO):
+Find the logic that automatically creates an ADO Work Item for every processed email (line 1194).
+Wrap this in a conditional: if (aiResult.shouldSchedule === true || metadata.forceSync === 'true').
+Implement "Context Preservation": Store the original internetMessageId in the ADO task’s description/metadata using a standard prefix (e.g., NEXUS_LINK: <id>).
+Update server/aiExecutor.js (Quick Analysis Route):
+In the QUICK_ANALYSIS persona logic, add instructions to output a shouldSchedule boolean and a viabilityScore.
+This ensures Phase 2 ("The Skim") correctly places items in the "Deferred Delivery" queue if they are low-priority but viable.
+Phase 3: Deep Work Orchestration & Adversarial Honing
+Goal: Implement the "Adversarial Debate" layer where JD meets RAG.
+Create server/adversarialService.js:
+Implement a method orchestrateHoning(jdContent, ragEvidence).
+Step A (The Critic): Call Gemini to find gaps where the RAG evidence fails to prove a JD requirement.
+Step B (The Defender): Call Gemini to search the RAG specifically for those missing keywords/concepts.
+Step C (The Synthesis): Output the "Strategy Repair" document that highlights what needs to be "drilled" into existence.
+Phase 4: Frontend Delivery (Refinery & Stack Drills)
+Goal: Provide a unified UI for high-fidelity resume tuning and skill reinforcement.
+Build src/components/Refinery.tsx:
+Create a dashboard view that compares JD Requirements (Left) vs. RAG Evidence (Right).
+Use the output from adversarialService.js to highlight missing evidence in red.
+Add a "Drill This Skill" button next to every red item.
+Integrate src/components/StackExchangeDrill.tsx (Preserving Logic):
+DO NOT rewrite the existing drill logic. Instead, create a wrapper StackDrillController.
+Map the "Missing Evidence" from the Refinery directly to the skillTag state in StackExchangeDrill.tsx.
+Ensure the handleScheduleDrill (line 121) writes a ToDo task back to the Outlook system to close the loop.
+Phase 5: Synchronization & Persistence
+Goal: Finalize the "Crystal Resume" output path.
+Implement src/components/CrystalResumeGenerator.tsx:
+Create a final stage component that takes the "Honed Strategy" and generates the Markdown/PDF resume.
+Ensure every claim in the resume has a hidden/visible reference back to a RAG ID (e.g., [Ref: StackExchange-4521]).
+Update AGENTS.md & AI_INSTRUCTIONS.md:
+Add a directive: "The Unified RAG (eRAG, Execution, Problem-Solving) is the absolute Source of Truth. If a claim is made in a resume that cannot be traced to a RAG silo, it must be flagged for validation via Stack Drills."
+Final Verification (RUNIT):
+Run compile_applet to ensure the new imports and components don't break the build.
+Verify that roamingSettings.saveAsync() is called whenever the state moves between the Refinery and the Add-in Ribbon.

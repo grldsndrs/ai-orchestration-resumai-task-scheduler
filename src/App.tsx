@@ -41,7 +41,8 @@ import {
   Briefcase,
   Rocket,
   Target,
-  Users
+  Users,
+  FileText
 } from "lucide-react";
 import { ENGINE_CONSTANTS } from "./engine/constants";
 import {
@@ -64,12 +65,17 @@ import Distributor from "./services/Distributor";
 // New Hierarchical Components
 import CommandCenter from "./components/CommandCenter";
 import ApplicationHub from "./components/ApplicationHub";
-import ValidationMatrix from "./components/ValidationMatrix";
+import { Refinery } from "./components/Refinery";
 import { ProjectEvolution } from "./components/ProjectEvolution";
 import { AdminLayout } from "./components/AdminLayout";
 import SurveyWorkspace from "./components/SurveyWorkspace";
+import PrintDashboard from "./components/PrintDashboard";
 import NetworkingWorkspace from "./components/NetworkingWorkspace";
+import CalendarWorkspace from "./components/CalendarWorkspace";
+import EmailWorkspace from "./components/EmailWorkspace";
 import ManualDelegationPanel from "./components/ManualDelegationPanel";
+import { StackDrills } from "./components/StackDrills";
+import { CrystalResumeGenerator } from "./components/CrystalResumeGenerator";
 
 const QuotaHUD = () => {
   const [metrics, setMetrics] = useState<QuotaMetrics>({
@@ -376,10 +382,18 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const isOutlook = window.location.search.includes("outlook=true");
-    if (isOutlook && location.pathname === "/") {
-      navigate("/outlook-addin", { replace: true });
-    } else if (!isOutlook && location.pathname === "/") {
-      navigate("/command-center", { replace: true });
+    const searchParams = new URLSearchParams(window.location.search);
+    const customRoute = searchParams.get('route');
+
+    // Only redirect if we are currently at the root path "/"
+    if (location.pathname === "/") {
+      if (customRoute) {
+        navigate(`/${customRoute}`, { replace: true });
+      } else if (isOutlook) {
+        navigate("/outlook-addin", { replace: true });
+      } else {
+        navigate("/command-center", { replace: true });
+      }
     }
   }, [navigate, location.pathname]);
 
@@ -452,7 +466,11 @@ const App: React.FC = () => {
     }
   }, [navigate]);
 
-  const hideNavigation = location.pathname === "/outlook-addin" || location.pathname === "/survey-workspace";
+  const hideNavigation = location.pathname === "/outlook-addin" || location.pathname === "/survey-workspace" || location.pathname === "/calendar" || location.pathname === "/email";
+
+  if (location.pathname === "/print-dashboard") {
+    return <PrintDashboard />;
+  }
 
   return (
     <div className="absolute inset-0 flex flex-col bg-slate-900 bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-slate-200 font-sans overflow-hidden">
@@ -508,14 +526,14 @@ const App: React.FC = () => {
             <NavLink to="/command-center" icon={Target} label="1. Command Center" />
             <NavLink to="/application-hub" icon={Briefcase} label="2. Application Hub" />
             <NavLink to="/validation-matrix" icon={ShieldCheck} label="3. Validation Matrix" />
-            <NavLink to="/project-evolution" icon={Rocket} label="4. Project Evolution" />
+            <NavLink to="/crystal-resume" icon={FileText} label="4. Crystal Resume" />
+            <NavLink to="/stack-drills" icon={Rocket} label="5. Stack Drills" />
             
             <div className="h-6 w-px bg-slate-700 mx-2 flex-shrink-0"></div>
             
-            <NavLink to="/knowledge" icon={Database} label="Knowledge Base" />
+            <NavLink to="/knowledge" icon={Database} label="Knowledge" />
             <NavLink to="/networking-workspace" icon={Users} label="Networking" />
-            <NavLink to="/analysis" icon={BarChart2} label="Report" />
-            <NavLink to="/admin" icon={Settings} label="Admin / Governance" />
+            <NavLink to="/admin" icon={Settings} label="Admin" />
           </nav>
         </>
       )}
@@ -527,15 +545,11 @@ const App: React.FC = () => {
               <Route path="/" element={<Navigate to="/command-center" replace />} />
               <Route path="/command-center" element={<CommandCenter />} />
               <Route path="/application-hub" element={
-                <ApplicationHub 
-                  pendingDrills={pendingDrills}
-                  setPendingDrills={setPendingDrills}
-                  marketAnalysis={persistentMarketAnalysis}
-                  jobDescription={persistentJobDescription}
-                  onJAMGenerated={(text: string) => updateJAM(text)}
-                />
+                <ApplicationHub />
               } />
-              <Route path="/validation-matrix" element={<ValidationMatrix initialContent={activeJAM} />} />
+              <Route path="/validation-matrix" element={<Refinery />} />
+              <Route path="/stack-drills" element={<StackDrills />} />
+              <Route path="/crystal-resume" element={<CrystalResumeGenerator />} />
               <Route path="/project-evolution" element={
                 <ProjectEvolution 
                   onAnalysisComplete={setRefineryReport}
@@ -578,6 +592,8 @@ const App: React.FC = () => {
               } />
               <Route path="/survey-workspace" element={<SurveyWorkspace />} />
               <Route path="/networking-workspace" element={<NetworkingWorkspace />} />
+              <Route path="/calendar" element={<CalendarWorkspace graphClient={graphClient} />} />
+              <Route path="/email" element={<EmailWorkspace graphClient={graphClient} />} />
             </Routes>
           </div>
         </main>

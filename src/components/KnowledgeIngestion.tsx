@@ -21,6 +21,11 @@ let globalUploadState = {
   pendingTasks: [] as {chunkObj: any, sourceName: string, sourceType: string}[]
 };
 
+let globalKnowledgeBaseStats = {
+  evidenceExtracted: 0,
+  componentsIndexed: 0
+};
+
 const logListeners = new Set<React.Dispatch<React.SetStateAction<LogEntry[]>>>();
 const uploadStateListeners = new Set<React.Dispatch<React.SetStateAction<typeof globalUploadState>>>();
 
@@ -43,6 +48,7 @@ export default function KnowledgeIngestion() {
   // Inspiration State
   const [inspirationUrl, setInspirationUrl] = useState('');
   const [inspirationText, setInspirationText] = useState('');
+  const [resourceCategory, setResourceCategory] = useState<'EXTERNAL_INSPIRATION' | 'LIBRARY'>('EXTERNAL_INSPIRATION');
 
   // Stack Exchange State
   const [accessToken, setAccessToken] = useState<string | null>(null);
@@ -58,6 +64,22 @@ export default function KnowledgeIngestion() {
   
   const [isRecovering, setIsRecovering] = useState(false);
   const [recoveryStatus, setRecoveryStatus] = useState<{ category: string, msg: string } | null>(null);
+
+  const [scanResult, setScanResult] = useState<any>(null);
+  const [isScanning, setIsScanning] = useState(false);
+
+  const handleQuickScan = async () => {
+    setIsScanning(true);
+    try {
+      const res = await fetch('/api/ingest/scan-git');
+      if (res.ok) {
+        setScanResult(await res.json());
+      }
+    } catch (e) {
+       console.error("Scan error", e);
+    }
+    setIsScanning(false);
+  };
 
   const handleRecoverGit = async (category: string) => {
     if (isRecovering) return;
@@ -212,7 +234,21 @@ export default function KnowledgeIngestion() {
     }
   }, [uploadState.pendingTasks]);
 
+  const fetchDatabaseStats = async () => {
+    try {
+      const res = await fetch('/api/vector/all');
+      if (res.ok) {
+        const data = await res.json();
+        if (data.status === 'SUCCESS') {
+          globalKnowledgeBaseStats.componentsIndexed = data.vectors.length || data.count || 0;
+          globalKnowledgeBaseStats.evidenceExtracted = Math.floor((data.vectors.length || data.count || 0) * 1.5); // Estimate
+        }
+      }
+    } catch(e) {}
+  };
+
   useEffect(() => {
+    fetchDatabaseStats();
     logListeners.add(setDiscoveryLog);
     uploadStateListeners.add(setUploadState);
     
@@ -254,17 +290,16 @@ export default function KnowledgeIngestion() {
       const data = await res.json();
       if (data.status === 'SUCCESS') {
         const chunks = data.chunks || [];
-        const newTasks = [];
+        updateGlobalUploadState({ uploadStatus: `Parsed ${chunks.length} chunks from URL. Extracting skills and embedding...`, isUploading: true });
         for (const chunkObj of chunks) {
           if (globalUploadState.cancelUpload) break;
-          newTasks.push({ chunkObj, sourceName: urlTarget, sourceType: 'EXTERNAL_INSPIRATION' });
+          await processTriageAndAppend(chunkObj, urlTarget, resourceCategory);
         }
         if (globalUploadState.cancelUpload) {
           updateGlobalUploadState({ uploadStatus: 'Upload cancelled by user.', isUploading: false });
         } else {
           updateGlobalUploadState({ 
-            uploadStatus: `Parsed ${newTasks.length} chunks from cloud. Ready to embed.`,
-            pendingTasks: [...globalUploadState.pendingTasks, ...newTasks],
+            uploadStatus: `Completed ingestion from URL.`,
             isUploading: false
           });
           setInspirationUrl('');
@@ -278,16 +313,63 @@ export default function KnowledgeIngestion() {
     updateGlobalUploadState({ isUploading: false });
   };
 
-  const handleInspirationTextSubmit = () => {
+  const handleInspirationTextSubmit = async () => {
     if (!inspirationText.trim()) return;
-    const chunkObj = { text: inspirationText, metadata: { contentHash: Date.now().toString() } };
-    updateGlobalUploadState({
-      pendingTasks: [...globalUploadState.pendingTasks, { chunkObj, sourceName: "Manual Paste", sourceType: 'EXTERNAL_INSPIRATION' }]
-    });
+    const metadata: any = { contentHash: Date.now().toString() };
+    
+    const chunkObj = { id: `text_${Date.now()}_${Math.random().toString(36).substring(7)}`, text: inspirationText, metadata };
+    const sourceName = `Manual Paste - ${new Date().toLocaleTimeString()}`;
+    
     setInspirationText('');
+    addLog(`Ingesting Manual Paste...`, 'info');
+    
+    updateGlobalUploadState({ uploadStatus: `Processing text...`, isUploading: true });
+    try {
+       await processTriageAndAppend(chunkObj, sourceName, resourceCategory);
+       updateGlobalUploadState({ uploadStatus: `Completed parsing ${sourceName}`, isUploading: false });
+    } catch(e: any) {
+        updateGlobalUploadState({ uploadStatus: `Error: ${e.message}`, isUploading: false });
+    }
   };
 
-  const processTriageAndAppend = async (chunkObj: any, sourceName: string, sourceType: 'DOCUMENT' | 'STACK_EXCHANGE' | 'REPOSITORY' | 'EXTERNAL_INSPIRATION' = 'DOCUMENT') => {
+  const handleInspirationFileSubmit = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const target = event.target;
+    const files = target.files ? Array.from(target.files) : [];
+    if (files.length === 0) return;
+    const file = files[0];
+    
+    updateGlobalUploadState({
+      isUploading: true,
+      uploadStatus: `Uploading ${file.name}...`
+    });
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+      const res = await fetch('/api/ingest/file', { method: 'POST', body: formData });
+      const data = await res.json();
+      if (data.status === 'SUCCESS') {
+        const chunks = data.chunks || [];
+        updateGlobalUploadState({ uploadStatus: `Processing ${chunks.length} chunks from ${file.name}...` });
+        for (const chunkObj of chunks) {
+            if (globalUploadState.cancelUpload) break;
+            await processTriageAndAppend(chunkObj, file.name, resourceCategory);
+        }
+        updateGlobalUploadState({ uploadStatus: `Completed parsing ${file.name}`, isUploading: false });
+      } else {
+        updateGlobalUploadState({ uploadStatus: `Error: ${data.error}`, isUploading: false });
+      }
+    } catch (e: any) {
+        updateGlobalUploadState({ uploadStatus: `Error: ${e.message}`, isUploading: false });
+    }
+    
+    if ('value' in event.target) {
+        event.target.value = '';
+    }
+  };
+
+  const processTriageAndAppend = async (chunkObj: any, sourceName: string, sourceType: 'DOCUMENT' | 'STACK_EXCHANGE' | 'REPOSITORY' | 'EXTERNAL_INSPIRATION' | 'LIBRARY' = 'DOCUMENT') => {
     try {
       addLog(`Analyzing ${sourceName} for skills...`, 'info');
       
@@ -375,32 +457,33 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
 
         const stableId = `${skillNode.id}_${chunkObj.metadata?.contentHash || 'legacy'}`;
 
-        // Pass postProcess instructions for the embedding task
-        const embedding = await Distributor.getInstance().dispatch('EMBEDDING', textToEmbed, {
-          postProcess: {
-            action: 'UPSERT_VECTOR',
-            enrichedNode,
-            vectorData: {
-              id: stableId,
-              text: textToEmbed,
-              metadata: {
-                source: 'expertise',
-                skillId: skillNode.id,
-                type: skillNode.type,
-                label: skillNode.label,
-                contentHash: chunkObj.metadata?.contentHash,
-                attributes: skillNode.attributes,
-                persona: skillNode.persona,
-                aliases: skillNode.aliases,
-                tags: skillNode.tags,
-                description: skillNode.description,
-                evidenceSnippet: skillNode.evidenceSnippet,
-                rawText: chunkObj.text,
-                ...chunkObj.metadata
-              }
-            }
-          }
-        }, 'NORMAL');
+                // Pass postProcess instructions for the embedding task
+                const embedding = await Distributor.getInstance().dispatch('EMBEDDING', textToEmbed, {
+                  postProcess: {
+                    action: 'UPSERT_VECTOR',
+                    enrichedNode,
+                    vectorData: {
+                      id: stableId,
+                      text: textToEmbed,
+                      metadata: {
+                        source: 'expertise',
+                        skillId: skillNode.id,
+                        type: skillNode.type,
+                        label: skillNode.label,
+                        contentHash: chunkObj.metadata?.contentHash,
+                        attributes: skillNode.attributes,
+                        persona: skillNode.persona,
+                        aliases: skillNode.aliases,
+                        tags: skillNode.tags,
+                        description: skillNode.description,
+                        evidenceSnippet: skillNode.evidenceSnippet,
+                        rawText: chunkObj.text,
+                        sourceType: sourceType,
+                        ...chunkObj.metadata
+                      }
+                    }
+                  }
+                }, 'NORMAL');
 
         // Note: The Distributor will now handle the actual fetch calls via postProcess
         // but we still do it here for the immediate UI session if it didn't reload.
@@ -533,7 +616,7 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
 
         if (data.status === 'SUCCESS') {
           const chunks = data.chunks || [];
-          const newTasks = [];
+          const newTasks: any[] = [];
           for (const chunkObj of chunks) {
             if (globalUploadState.cancelUpload) break;
             newTasks.push({ chunkObj, sourceName: file.name, sourceType: 'DOCUMENT' });
@@ -1045,7 +1128,7 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
                         const data = await res.json();
                         if (data.status === 'SUCCESS') {
                           const chunks = data.chunks || [];
-                          const newTasks = [];
+                          const newTasks: {chunkObj: any, sourceName: string, sourceType: string}[] = [];
                           for (const chunkObj of chunks) {
                             if (globalUploadState.cancelUpload) break;
                             newTasks.push({ chunkObj, sourceName: 'Cloud URL', sourceType: 'DOCUMENT' });
@@ -1187,7 +1270,7 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
                   <ShieldAlert size={20} />
                   <div>
                     <span className="font-bold">Securely Configured</span>
-                    <p className="text-slate-300 text-xs mt-1">Using <code className="bg-slate-800 px-1 rounded">VSO_KEY</code> from environment variables. Organization: <code className="bg-slate-800 px-1 rounded">grldsndrs</code>.</p>
+                    <p className="text-slate-300 text-xs mt-1">Using <code className="bg-slate-800 px-1 rounded">VSO_KEY</code> from environment variables. Organization: <code className="bg-slate-800 px-1 rounded">redacted-org</code>.</p>
                   </div>
                 </div>
 
@@ -1280,13 +1363,23 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
           {activeTab === 'inspiration' && (
             <div className="space-y-4 animate-in fade-in">
               <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-                <MessageSquare className="text-amber-400" /> Inspiration & Techniques
+                <MessageSquare className="text-amber-400" /> Inspiration & Library
               </h2>
               <p className="text-sm text-slate-400">
-                Found a great idea or technique on LinkedIn or a tech blog? Paste the text or URL here. It will be captured as an external citation, giving you full credit for the idea without hallucinating it as your own past experience.
+                Paste ideas, techniques, or Library references (code snippets, API docs) here. Select the right category and, optionally, affiliate them with a Project to ensure they resolve safely when referenced later.
               </p>
               
               <div className="bg-slate-900 border border-slate-700 p-4 rounded-xl space-y-4">
+                <div className="flex gap-4 mb-4">
+                  <select 
+                    value={resourceCategory} 
+                    onChange={(e) => setResourceCategory(e.target.value as 'EXTERNAL_INSPIRATION' | 'LIBRARY')}
+                    className="bg-slate-800 border border-slate-700 text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-amber-500 w-64"
+                  >
+                    <option value="EXTERNAL_INSPIRATION">Inspiration / Ideas</option>
+                    <option value="LIBRARY">Reference / Library</option>
+                  </select>
+                </div>
                 <div className="flex gap-2">
                   <div className="flex-1 relative group">
                     <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-500">
@@ -1348,6 +1441,25 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
                     </button>
                   </div>
                 </div>
+
+                <div className="relative">
+                  <div className="absolute inset-0 flex items-center">
+                    <div className="w-full border-t border-slate-700"></div>
+                  </div>
+                  <div className="relative flex justify-center text-sm">
+                    <span className="px-2 bg-slate-900 text-slate-500">OR</span>
+                  </div>
+                </div>
+
+                <div>
+                   <div className="border border-slate-700 bg-slate-800 rounded-lg p-4 flex flex-col items-center justify-center space-y-3">
+                     <span className="text-sm text-slate-300">Upload a full file (PDF, TXT, DOCX, html) for Inspiration/Library</span>
+                     <label className="cursor-pointer bg-slate-700 hover:bg-slate-600 px-6 py-2 rounded-lg text-sm text-white font-medium transition-colors disabled:opacity-50 inline-flex">
+                        <input type="file" className="hidden" accept=".pdf,.doc,.docx,.txt,.md,.html,.htm" onChange={handleInspirationFileSubmit} disabled={isUploading} />
+                        Select File
+                     </label>
+                   </div>
+                </div>
               </div>
             </div>
           )}
@@ -1384,6 +1496,33 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
               <p className="text-sm text-slate-400">
                 Visualize the atomic skills, experiences, and summaries currently stored in your local vector database.
               </p>
+
+              <div className="bg-slate-900 border border-slate-700 p-4 rounded-xl space-y-4 shadow-inner">
+                <div className="flex items-center justify-between">
+                   <h3 className="text-sm font-semibold text-slate-200">System Integrity Scan</h3>
+                   <button onClick={handleQuickScan} disabled={isScanning} className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-xs text-white shadow flex items-center justify-center min-w-[100px]">
+                      {isScanning ? <RefreshCw size={14} className="animate-spin" /> : "Quick Scan"}
+                   </button>
+                </div>
+                <p className="text-xs text-slate-400">Compare safely backed-up `.nexus` chunks against active vectors to spot interruption gaps.</p>
+                {scanResult && (
+                   <div className="bg-slate-800 p-3 rounded border border-slate-700">
+                     <div className="flex justify-between items-center mb-2">
+                       <span className="text-xs text-slate-400">Vectors DB indexed: <span className="font-mono text-emerald-400">{scanResult.totalVectorsInDB}</span></span>
+                       <span className="text-xs text-slate-400">Nexus Raw Chunks: <span className="font-mono text-blue-400">{scanResult.totalRawChunksInNexus}</span></span>
+                       <span className="text-xs font-semibold text-slate-300">Total Gap: <span className={scanResult.overallGap > 0 ? "text-rose-400" : "text-emerald-400"}>{scanResult.overallGap}</span></span>
+                     </div>
+                     <div className="grid grid-cols-2 gap-2 mt-3">
+                       {Object.keys(scanResult.details || {}).map(k => (
+                          <div key={k} className="p-2 border border-slate-700 rounded bg-slate-900 flex justify-between">
+                            <span className="text-xs text-slate-400 uppercase">{k}</span>
+                            <span className="text-xs text-rose-400 font-mono">{scanResult.details[k].pendingVectorization} missing</span>
+                          </div>
+                       ))}
+                     </div>
+                   </div>
+                )}
+              </div>
 
               <div className="bg-slate-900 border border-slate-700 p-4 rounded-xl space-y-4">
                 <h3 className="text-sm font-semibold text-slate-200">Git Recovery</h3>

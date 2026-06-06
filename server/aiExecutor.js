@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import * as Dispatcher from './dispatcher.js';
-import { ERAG_INSTRUCTIONS } from './prompts.js';
+import { ERAG_INSTRUCTIONS, buildFallbackPrompt, getTriagePrompt, buildResurrectionPrompt, DEFAULT_AI_SYSTEM_PROMPT } from './prompts.js';
 import { getModelName, getEmbeddingModelName, MODEL_PHASES } from './modelRegistry.js';
 
 
@@ -142,56 +142,7 @@ function extractJson(text) {
     return "[]";
 }
 
-function getTriagePrompt() {
-    return `You are a meticulous multimodal evidence extractor and knowledge engineer. Your job is to ingest documents and artifacts in mixed formats and extract a canonical knowledge base of **atomic skills**, **expertise items**, **group structures** (resume summaries, job experiences, duties), **learning materials** (pre-skills), and **file summaries**.
 
-${ERAG_INSTRUCTIONS}
-
-### High Level Task
-1. **Extract** candidate skills, expertise statements, role summaries, job duties, responsibilities, **employment history (including start and end dates)**, and learning goals from the input text.
-2. **Normalize** each candidate into an atomic skill, atomic group structure, or pre-skill.
-3. **Summarize** the entire file to outline its assumed purpose.
-
-### Processing Rules
-- **Atomic skill**: The smallest meaningful unit of capability that can be evidenced independently.
-- **Group structures**: Resume summaries, job experiences (including dates), or duties. These should be extracted as separate atomic records of type \`group\`.
-- **Learning Materials (Pre-skills)**: Extract notes, tutorials, or study materials as \`pre_skill\` entries. These represent interests and checklists for acquiring future expertise. Gauge the scope and level of assumed capabilities.
-- **External Inspiration / Technique**: If the source text is an external article, social media post (e.g. LinkedIn), or third-party idea that the user wants to employ, extract it as an \`external_citation\` type. Ensure the node explicitly attributes the idea to its source and notes that the user *intends* to use it, rather than claiming it as their own pre-existing work.
-- **File Summary**: Always generate exactly one entry of type \`file_summary\` that summarizes the entire input text and outlines its assumed purpose.
-- **Normalization**: Convert each claim into a canonical short label (e.g., verb + object) and a one-sentence atomic description.
-- **Attributes**: Extract structured attributes when present: proficiency level, years of experience, tools, metrics, context (industry, project), time period, and learning checklists.
-- **Raw Data**: Even if the text is just a list of skills, a mindmap export, or a collection of Excel formulas, extract them as individual skill nodes. Do not be overly restrictive.
-- **Workbook & Formula Analysis**: Analyze any formulas, functions, or code snippets (e.g., Excel formulas, M code, DAX) present in the text to understand the logic and what is happening in the workbook. Extract skills related to the specific operations being performed, regardless of the profession or domain. Treat these formulas and structures as evidence of capabilities.
-
-CRITICAL: You MUST ALWAYS return a JSON ARRAY containing at least one object: the \`file_summary\`. Never return an empty array \`[]\`. Even if no technical skills or learning materials are found, provide the file summary.
-
-Return a JSON ARRAY of objects strictly matching this schema:
-[
-  {
-    "id": "A unique, lowercase, kebab-case identifier (e.g., 'design-rest-apis', 'job-senior-dev-google', 'file-summary-book1')",
-    "type": "skill | group | pre_skill | file_summary | external_citation",
-    "label": "Canonical short label (verb + object), Group Title, or File Name/Topic",
-    "aliases": ["Array of alternative names, acronyms, or related terms found in the text"],
-    "description": "One-sentence atomic description of the skill, group, pre-skill, or the file's assumed purpose.",
-    "tags": ["Array of relevant categorization tags (e.g., 'backend', 'api', 'learning', 'summary')"],
-    "attributes": {
-      "proficiencyLevel": "beginner|intermediate|advanced|expert (infer if possible, otherwise null)",
-      "yearsOfExperience": "Number (if explicitly stated or easily inferred, otherwise null)",
-      "datesOfEmployment": "String or Object (e.g., 'YYYY-MM-DD to YYYY-MM-DD' or {'start': '...', 'end': '...'}, otherwise null)",
-      "tools": ["Array of specific tools/technologies mentioned"],
-      "metrics": ["Array of extracted metrics/outcomes (e.g., 'reduced latency by 30%')"],
-      "checklist": ["Array of learning goals or steps if type is pre_skill"]
-    },
-    "evidenceSnippet": "Exact extracted text snippet (max 300 chars) demonstrating this claim. Do not alter the original text.",
-    "persona": {
-      "writingStyle": "Observations on tone, vocabulary, and communication style.",
-      "trajectory": "Notes on career timeline, growth, or learning trajectory implied.",
-      "goals": "Any implicit or explicit goals, motivations, or driving factors.",
-      "quirks": "Any unique personality markers, habits, or distinguishing traits."
-    }
-  }
-]`;
-}
 
 export async function _executeAiRequest(envelope, agentTools = null) {
     const isThinking = envelope.config?.thinkingConfig?.thinkingBudget > 0;
@@ -300,7 +251,7 @@ export async function _executeAiRequest(envelope, agentTools = null) {
                 if (trimmedRag) {
                     const ragInject = `\n\n[NEURAL MEMORY / RAG LAYER]:\n${trimmedRag}\n\nINSTRUCTION FOR RAG DATA:\nThe Memory Layer above contains a comprehensive set of retrieved knowledge. This is not a search engine where you just find an answer in the top ranking. You are piecing together a puzzle: all the pieces matter. You are creating a vista! Synthesize ALL the provided pieces together to form a complete picture of the user's background, capabilities, and data.`;
                     if (!envelope.config) envelope.config = {};
-                    envelope.config.systemInstruction = (envelope.config.systemInstruction || "You are a helpful assistant.") + ragInject;
+                    envelope.config.systemInstruction = (envelope.config.systemInstruction || DEFAULT_AI_SYSTEM_PROMPT) + ragInject;
                 }
             }
         }
@@ -348,29 +299,7 @@ export async function _executeAiRequest(envelope, agentTools = null) {
                     console.warn(`[aiExecutor] StackExchange scan warning: ${err.message}`);
                 }
 
-                finalPrompt = `You are a technical planning specialist and creative product manager.
-${ERAG_INSTRUCTIONS}
-
-CURRENT GITHUB REPOSITORY CONTEXT:
-${repoContext}
-
-CURRENT AZURE DEVOPS (VSO) REPOSITORY CONTEXT:
-${vsoContext}
-
-CURRENT STACKEXCHANGE CONTEXT:
-${stackExchangeContext}
-
-Your responsibilities:
-1. Analyze ALL provided GitHub repositories, Azure DevOps (VSO) repositories, and StackExchange answers to identify *atomic examples of demonstrated skills or skill sets*.
-2. SYNTHESIZE AN EXISTING PROJECT: From the provided context, identify a real, existing project the user has already worked on (or pieces of existing projects) that best demonstrates the skills required by the job description. Do NOT invent new projects that don't exist.
-3. DEFINE THE PAIN POINT: Explicitly define the real-world pain point that this existing, documented project addressed.
-4. Map the atomic skills you found in the user's existing repos/answers to the components of this existing project (e.g., "The data pipeline of this project demonstrates the Python skills seen in Repo A").
-5. Incorporate Stack Exchange drills to support the context of this project (e.g., questions asked or answered related to the technology).
-6. Output strictly in JSON format matching the ResurrectionResult schema. Use the existing project's name for 'projectId'. Use 'modernReadme' to describe the project and its pain point. Detail the skill mapping in 'modernizationStrategy'.
-7. STRICT GROUNDING: You must draw EXCLUSIVELY from the RAG context and Lazarus projects. Do not make things up. You can rearrange pieces of the RAG to suit a goal, but everything must be visibly sourced and grounded in existing, committed projects.
-
-USER REQUEST:
-${finalPrompt}`;
+                finalPrompt = buildResurrectionPrompt(repoContext, vsoContext, stackExchangeContext, ERAG_INSTRUCTIONS, finalPrompt);
             }
 
             if (route === 'M') {
@@ -383,7 +312,7 @@ ${finalPrompt}`;
 
                 let userFriendlyPrompt = finalPrompt;
                 if (envelope.type === 'TRIAGE') {
-                    userFriendlyPrompt = `SYSTEM INSTRUCTION:\n${getTriagePrompt()}\n\nRAW TEXT TO ANALYZE:\n${finalPrompt}`;
+                    userFriendlyPrompt = `SYSTEM INSTRUCTION:\n${getTriagePrompt(envelope.payload?.metadata || {})}\n\nRAW TEXT TO ANALYZE:\n${finalPrompt}`;
                 } else if (envelope.config?.systemInstruction) {
                     userFriendlyPrompt = `SYSTEM INSTRUCTION:\n${envelope.config.systemInstruction}\n\nUSER REQUEST:\n${finalPrompt}`;
                 } else {
@@ -445,7 +374,7 @@ ${finalPrompt}`;
 
                     let combinedPrompt = finalPrompt;
                     if (envelope.type === 'TRIAGE') {
-                        combinedPrompt = `${getTriagePrompt()}
+                        combinedPrompt = `${getTriagePrompt(envelope.payload?.metadata || {})}
 
 RAW TEXT TO ANALYZE:
 ${finalPrompt}`;
@@ -453,7 +382,7 @@ ${finalPrompt}`;
 
                     // Construct OpenAI-compatible messages array
                     let gptMessages = [];
-                    const sysContent = envelope.config?.systemInstruction || 'You are a helpful assistant. Output strictly in JSON if requested.';
+                    const sysContent = envelope.config?.systemInstruction || DEFAULT_AI_SYSTEM_PROMPT;
                     gptMessages.push({ role: 'system', content: sysContent });
 
                     if (envelope.payload && Array.isArray(envelope.payload.contents)) {
@@ -585,7 +514,14 @@ ${finalPrompt}`;
                     return { status: 'FAIL', reason: 'Missing or Invalid Gemini API Key' };
                 }
 
-                const ai = new GoogleGenAI({ apiKey });
+                const ai = new GoogleGenAI({ 
+                    apiKey,
+                    httpOptions: {
+                        headers: {
+                            'User-Agent': 'aistudio-build'
+                        }
+                    }
+                });
                 
                 // Get current phase from dispatcher or default to PREVIEW
                 const currentPhase = (Dispatcher.getSnapshot().activePhase) || MODEL_PHASES.PREVIEW;
@@ -658,7 +594,7 @@ ${finalPrompt}`;
                         }
                     } else {
                         if (envelope.type === 'TRIAGE') {
-                            safeConfig.systemInstruction = getTriagePrompt();
+                            safeConfig.systemInstruction = getTriagePrompt(envelope.payload?.metadata || {});
                             safeConfig.responseMimeType = 'application/json';
                         }
 
@@ -694,17 +630,69 @@ ${finalPrompt}`;
                                 timeoutHandle = setTimeout(() => reject(new Error(`ConnectTimeoutError: Google Gemini API hung for >${timeoutMs / 1000}s on a large payload.`)), timeoutMs);
                             });
 
-                            const response = await Promise.race([
-                                ai.models.generateContent({
+                            const isDeepResearch = modelName.includes('deep-research');
+                            const isAntigravity = modelName.includes('antigravity');
+
+                            let callPromise;
+                            if (isDeepResearch || isAntigravity) {
+                                // Advanced agentic workflows utilize client.interactions.create (agent parameter)
+                                const callPayload = {
+                                    agent: modelName,
+                                    contents: contents,
+                                    config: isDeepResearch ? { background: true, ...safeConfig } : safeConfig
+                                };
+
+                                if (isDeepResearch) {
+                                    console.log(`[aiExecutor] 🤖 Initializing Interactions API (BACKGROUND) for agent agent: ${modelName}`);
+                                    callPromise = ai.interactions.create(callPayload).then(async (interaction) => {
+                                        let currentStatus = interaction.status;
+                                        let currentInteraction = interaction;
+                                        let pollCount = 0;
+                                        const maxPolls = 60; // 5 minutes max polling at 5s interval
+                                        
+                                        while (currentStatus !== 'completed' && currentStatus !== 'failed' && pollCount < maxPolls) {
+                                            pollCount++;
+                                            console.log(`[aiExecutor] 🔍 Polling interaction status for ${interaction.id}... (Attempt: ${pollCount}/${maxPolls}, Status: ${currentStatus})`);
+                                            await new Promise(resolve => setTimeout(resolve, 5000));
+                                            currentInteraction = await ai.interactions.get({ id: interaction.id });
+                                            currentStatus = currentInteraction.status;
+                                        }
+
+                                        if (currentStatus === 'failed') {
+                                            throw new Error(`Agentic workflow failed: Interactions ID ${interaction.id} returned status 'failed'.`);
+                                        }
+                                        if (currentStatus !== 'completed') {
+                                            throw new Error(`Agentic workflow timeout: Interactions ID ${interaction.id} timed out before completing.`);
+                                        }
+
+                                        console.log(`[aiExecutor] 🎉 Agentic Deep Research completed successfully. Extracting payload.`);
+                                        return currentInteraction;
+                                    });
+                                } else {
+                                    console.log(`[aiExecutor] 🌐 Initializing Interactions API (SYNCHRONOUS) for agent: ${modelName}`);
+                                    callPromise = ai.interactions.create(callPayload);
+                                }
+                            } else {
+                                // Standard models use client.models.generateContent (model parameter)
+                                console.log(`[aiExecutor] ⚙️ Initializing standard generateContent for model: ${modelName}`);
+                                callPromise = ai.models.generateContent({
                                     model: modelName,
                                     contents: contents,
                                     config: safeConfig
-                                }),
+                                });
+                            }
+
+                            const response = await Promise.race([
+                                callPromise,
                                 timeoutPromise
                             ]);
                             clearTimeout(timeoutHandle);
                             
-                            let responseText = response.text || (response.candidates && response.candidates[0]?.content?.parts[0]?.text) || "";
+                            let responseText = response.text || (response.result && response.result.text) || (response.candidates && response.candidates[0]?.content?.parts[0]?.text) || "";
+                            if (!responseText && response.response) {
+                                responseText = response.response.text || (response.response.candidates && response.response.candidates[0]?.content?.parts[0]?.text) || "";
+                            }
+                            
                             if (envelope.type === 'TRIAGE') {
                                 responseText = extractJson(responseText);
                             }
@@ -774,7 +762,7 @@ ${finalPrompt}`;
  * and pre-calculates the Token Minute heuristic.
  */
 export async function executeAiRequest(envelope, agentTools = null) {
-    const MAX_ATTEMPTS = 4;
+    const MAX_ATTEMPTS = 6;
     let attempt = 0;
     
     // 1. Array wrapper for excluded routes
@@ -823,7 +811,22 @@ export async function executeAiRequest(envelope, agentTools = null) {
                 
                 if (attempt >= MAX_ATTEMPTS || envelope.excludeRoutes.length >= 6) {
                     console.error(`[aiExecutor] 🛑 ALL ROUTES EXHAUSTED AFTER ${attempt} ATTEMPTS.`);
-                    return { status: 'WAIT', reason: 'ALL_ROUTES_EXHAUSTED_RETRY' };
+                    if (envelope.type === 'EMBEDDING') {
+                        return { status: 'WAIT', reason: 'ALL_ROUTES_EXHAUSTED_RETRY' };
+                    }
+                    
+                    let userFriendlyPrompt = envelope.payload?.lowLatency || envelope.payload || 'No Content';
+                    if (typeof userFriendlyPrompt !== 'string') userFriendlyPrompt = JSON.stringify(userFriendlyPrompt);
+
+                    return { 
+                        status: 'EXHAUSTED_DELEGATE', 
+                        reason: 'ALL_ROUTES_LOCKED',
+                        result: { 
+                            instruction: 'DELEGATE_TO_CLIENT',
+                            type: envelope.type,
+                            prompt: buildFallbackPrompt(userFriendlyPrompt)
+                        }
+                    };
                 }
                 
                 // Continue loop to hit the internal dispatch again with the new excludeRoutes
@@ -835,5 +838,20 @@ export async function executeAiRequest(envelope, agentTools = null) {
         }
     }
     
-    return { status: 'WAIT', reason: 'MAX_FAILOVER_ATTEMPTS_REACHED' };
+    if (envelope.type === 'EMBEDDING') {
+        return { status: 'WAIT', reason: 'MAX_FAILOVER_ATTEMPTS_REACHED' };
+    }
+    
+    let basePrompt = envelope.payload?.lowLatency || envelope.payload || 'No Content';
+    if (typeof basePrompt !== 'string') basePrompt = JSON.stringify(basePrompt);
+    
+    return { 
+        status: 'EXHAUSTED_DELEGATE', 
+        reason: 'MAX_FAILOVER_ATTEMPTS_REACHED',
+        result: { 
+            instruction: 'DELEGATE_TO_CLIENT',
+            type: envelope.type,
+            prompt: buildFallbackPrompt(basePrompt)
+        }
+    };
 }

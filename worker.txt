@@ -1,0 +1,1252 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import 'pdf-parse/worker'; // MUST precede main import
+import { PDFParse } from 'pdf-parse';
+import mammoth from 'mammoth';
+import { fileURLToPath } from 'url';
+import { PERSONA_PROMPTS } from './prompts.js';
+import { GraphUtility } from './graphUtility.js';
+import { AdoService } from './adoService.js';
+import { QueueClient } from '@azure/storage-queue';
+import { SecurePipeline } from './securePipeline.js';
+import { executeAiRequest } from './aiExecutor.js';
+import * as Dispatcher from './dispatcher.js';
+import db from './db.js';
+import { marked } from 'marked';
+marked.use({ breaks: true, gfm: true });
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const isAzure = !!process.env.WEBSITE_SITE_NAME;
+const DELTA_STATE_FILE = isAzure 
+    ? '/home/data/delta-state.json' 
+    : path.join(__dirname, '..', 'delta-state.json');
+const ACTIVITY_LOG_FILE = isAzure
+    ? '/home/data/activity-log.json'
+    : path.join(__dirname, '..', 'activity-log.json');
+
+function logActivity(type, msg) {
+    try {
+        let logs = [];
+        if (fs.existsSync(ACTIVITY_LOG_FILE)) {
+            logs = JSON.parse(fs.readFileSync(ACTIVITY_LOG_FILE, 'utf8'));
+        }
+        logs.unshift({ type, msg, time: new Date().toISOString() });
+        if (logs.length > 20) logs = logs.slice(0, 20);
+        fs.writeFileSync(ACTIVITY_LOG_FILE, JSON.stringify(logs, null, 2));
+    } catch (e) {
+        console.error('[WorkerService] Failed to write activity log:', e);
+    }
+}
+
+class WorkerService {
+    constructor() {
+        this.pollingInterval = null;
+        this.personas = ['Analyst', 'Architect', 'Clerk', 'Strategist'];
+        this.folderIds = {}; // map persona to folderId
+        this.completedFolderId = null;
+        this.quarantineFolderId = null;
+        this.deltaLinks = this.loadDeltaState();
+        
+        this.adoService = new AdoService(
+            process.env.ADO_ORG_URL || (process.env.VSO_ORG ? `https://dev.azure.com/${process.env.VSO_ORG}` : null),
+            process.env.VSO_KEY,
+            process.env.ADO_PROJECT
+        );
+
+        const connectionString = process.env.AzureWebJobsStorage || 'UseDevelopmentStorage=true';
+        this.queueClient = new QueueClient(connectionString, 'nexus-sync-queue');
+    }
+
+    loadDeltaState() {
+        try {
+            if (fs.existsSync(DELTA_STATE_FILE)) {
+                return JSON.parse(fs.readFileSync(DELTA_STATE_FILE, 'utf8'));
+            }
+        } catch (e) {
+            console.error('[WorkerService] Failed to load delta state:', e);
+        }
+        return {};
+    }
+
+    saveDeltaState() {
+        try {
+            fs.writeFileSync(DELTA_STATE_FILE, JSON.stringify(this.deltaLinks, null, 2));
+        } catch (e) {
+            console.error('[WorkerService] Failed to save delta state:', e);
+        }
+    }
+
+    stopPolling() {
+        this.isRunning = false;
+        if (this.pollingInterval) {
+            clearInterval(this.pollingInterval);
+            this.pollingInterval = null;
+            console.log("[WorkerService] Polling stopped.");
+        }
+    }
+
+    async startPolling(bootstrapToken) {
+        if (this.pollingInterval) clearInterval(this.pollingInterval);
+        console.log("[WorkerService] Starting background polling for Azure Storage Queue messages...");
+        
+        this.activeBootstrapToken = bootstrapToken;
+        console.log(`[WorkerService] activeBootstrapToken set to: ${bootstrapToken ? bootstrapToken.substring(0, 20) : 'null'}...`);
+
+        try {
+            await this.queueClient.createIfNotExists();
+            console.log("[WorkerService] Local Queue connected successfully.");
+        } catch (e) {
+            console.warn("[WorkerService] Failed to initialize local Queue... bypassing queue. Error:", e.message);
+            this.queueUnavailable = true;
+        }
+
+        try {
+            const accessToken = await GraphUtility.getGraphToken(this.activeBootstrapToken);
+            if (accessToken === 'MOCK_TOKEN_AI_STUDIO_ONLY') {
+                console.warn("[WorkerService] 🛡️ Sandbox Mode Detected: Skipping Microsoft Graph MSAL/OBO initialization (needs real token).");
+                this.isSandboxMode = true;
+            } else {
+                this.isSandboxMode = false;
+                await this.initializeFolders(accessToken);
+            }
+        } catch (e) {
+            console.error("[WorkerService] Failed to initialize folders during startup:", e.message);
+            this.initializationAttempted = false;
+            // Let the poll loop attempt auto-recovery
+        }
+
+        // Handle Azure WebJob graceful shutdown
+        if (process.env.WEBJOBS_SHUTDOWN_FILE) {
+            const shutdownFile = process.env.WEBJOBS_SHUTDOWN_FILE;
+            console.log(`[WorkerService] Watching for shutdown file at ${shutdownFile}`);
+            const checkShutdown = setInterval(() => {
+                if (fs.existsSync(shutdownFile)) {
+                    console.log("[WorkerService] Shutdown file detected. Stopping gracefully...");
+                    this.stopPolling();
+                    clearInterval(checkShutdown);
+                    process.exit(0);
+                }
+            }, 1000);
+        }
+
+        let lastPeriodicSync = Date.now();
+        this.isRunning = true;
+        let loopCounter = 0;
+
+        const pollLoop = async () => {
+            if (!this.isRunning) return;
+
+            loopCounter++;
+            try {
+                if (this.queueUnavailable) {
+                     if (!this._bypassLogMuted) {
+                         console.log('[WorkerService] Bypassing Queue - invoking direct sync...');
+                         if (this.isSandboxMode) {
+                             console.log('[WorkerService] 🛡️ Sandbox Mode Detected: Muting further bypass logs to prevent console spam.');
+                             this._bypassLogMuted = true;
+                         }
+                     }
+                     if (this.isSandboxMode) {
+                         this.pollingInterval = setTimeout(pollLoop, 30000);
+                         return;
+                     }
+                     const tokenToUse = await GraphUtility.getGraphToken(this.activeBootstrapToken);
+                     if (tokenToUse) {
+                         await this.pollAllFolders(tokenToUse);
+                     }
+                     this.pollingInterval = setTimeout(pollLoop, 30000);
+                     return;
+                }
+
+                const response = await this.queueClient.receiveMessages({ numberOfMessages: 1 });
+                let didSync = false;
+                
+                if (response.receivedMessageItems && response.receivedMessageItems.length > 0) {
+                    const message = response.receivedMessageItems[0];
+                    console.log(`[WorkerService] Received queue message: ${message.messageText}`);
+                    
+                    if (message.dequeueCount > 5) {
+                        console.warn(`[WorkerService] Poison message detected (dequeueCount > 5). Deleting message: ${message.messageId}`);
+                        await this.queueClient.deleteMessage(message.messageId, message.popReceipt);
+                    } else {
+                        let tokenToUse = null;
+                        try {
+                            const payload = JSON.parse(Buffer.from(message.messageText, 'base64').toString('utf8'));
+                            if (payload.bootstrapToken) {
+                                this.activeBootstrapToken = payload.bootstrapToken;
+                                tokenToUse = await GraphUtility.getGraphToken(payload.bootstrapToken);
+                            } else if (payload.accessToken) {
+                                tokenToUse = payload.accessToken;
+                            } else {
+                                // Fallback to initial token if neither is present (unlikely)
+                                tokenToUse = await GraphUtility.getGraphToken(this.activeBootstrapToken);
+                            }
+                        } catch (err) {
+                            console.warn('[WorkerService] Failed to parse queue message payload or exchange token:', err.message);
+                        }
+                        
+                        try {
+                            if (tokenToUse) {
+                                // Process the delta sync
+                                await this.pollAllFolders(tokenToUse);
+                                didSync = true;
+                                lastPeriodicSync = Date.now();
+                            } else {
+                                console.warn('[WorkerService] No valid token available for processing.');
+                            }
+                            
+                            // Delete the message after successful processing
+                            await this.queueClient.deleteMessage(message.messageId, message.popReceipt);
+                            console.log(`[WorkerService] Deleted queue message: ${message.messageId}`);
+                        } catch (err) {
+                            throw err;
+                        }
+                    }
+                }
+
+                const timeSinceLastSync = Date.now() - lastPeriodicSync;
+                
+                if (loopCounter % 15 === 0) {
+                     console.log(`[WorkerService] Health Check | isSandboxMode: ${this.isSandboxMode} | didSync: ${didSync} | timeSinceLastSync: ${timeSinceLastSync}ms | loopCounter: ${loopCounter}`);
+                }
+
+                if (!didSync && !this.isSandboxMode && timeSinceLastSync >= 60000) {
+                    console.log(`[WorkerService] Entering periodic sync block... timeSinceLastSync=${timeSinceLastSync}`);
+                    try {
+                        console.log(`[WorkerService] About to call getGraphToken with activeBootstrapToken: ${this.activeBootstrapToken ? this.activeBootstrapToken.substring(0, 20) : 'null'}...`);
+                        const periodicToken = await GraphUtility.getGraphToken(this.activeBootstrapToken);
+                        if (periodicToken && periodicToken !== 'MOCK_TOKEN_AI_STUDIO_ONLY') {
+                            console.log(`[WorkerService] Triggering periodic pollAllFolders.`);
+                            await this.pollAllFolders(periodicToken);
+                        } else {
+                            console.log(`[WorkerService] periodicToken invalid or sandbox: ${periodicToken}`);
+                        }
+                    } catch (syncErr) {
+                        if (syncErr.message && syncErr.message.includes('OBO_INCOMPATIBLE_MSA_TOKEN')) {
+                            console.warn("[WorkerService] Periodic sync token has expired or is invalid. Pausing periodic syncs until a new token is pushed via the queue.");
+                        } else {
+                            console.error("[WorkerService] Periodic sync error:", syncErr);
+                        }
+                    }
+                    lastPeriodicSync = Date.now();
+                }
+
+                this.pollingInterval = setTimeout(pollLoop, didSync ? 10 : 10000);
+            } catch (e) {
+                console.error("[WorkerService] Queue polling error:", e);
+                this.pollingInterval = setTimeout(pollLoop, 15000);
+            }
+        };
+
+        pollLoop(); // Poll queue every 10 seconds (balanced for responsiveness vs log noise)
+    }
+
+    async initializeFolders(accessToken, forceReinit = false) {
+        if (this.initializationAttempted && !forceReinit) {
+            return;
+        }
+
+        console.log("[WorkerService] Running SetupService bootstrap to ensure all system folders and categories exist...");
+        const { SetupService } = await import('./setupService.js');
+        await SetupService.runBootstrap(accessToken);
+
+        // Find Nexus/Completed folder and Persona folders
+        let foldersRes = await fetch('https://graph.microsoft.com/v1.0/me/mailFolders?$filter=displayName eq \'Nexus\'', {
+            headers: { 'Authorization': `Bearer ${accessToken}` }
+        });
+        let foldersData = await foldersRes.json();
+        if (!foldersRes.ok) {
+            console.error(`[WorkerService] Failed to fetch Nexus folder IDs. Status: ${foldersRes.status}, Data:`, foldersData);
+        } else if (!foldersData.value || foldersData.value.length === 0) {
+             console.warn(`[WorkerService] Nexus folder not found, forcing bootstrap...`);
+             await SetupService.runBootstrap(accessToken, true);
+             foldersRes = await fetch('https://graph.microsoft.com/v1.0/me/mailFolders?$filter=displayName eq \'Nexus\'', { headers: { 'Authorization': `Bearer ${accessToken}` } });
+             foldersData = await foldersRes.json();
+        }
+        
+        if (foldersData.value && foldersData.value.length > 0) {
+            this.nexusFolderId = foldersData.value[0].id;
+            const childRes = await fetch(`https://graph.microsoft.com/v1.0/me/mailFolders/${this.nexusFolderId}/childFolders`, {
+                headers: { 'Authorization': `Bearer ${accessToken}` }
+            });
+            const childData = await childRes.json();
+            for (const folder of childData.value) {
+                if (folder.displayName === 'Completed') {
+                    this.completedFolderId = folder.id;
+                } else if (folder.displayName === 'Quarantine' || folder.displayName === 'Quarantine (Q)') {
+                    this.quarantineFolderId = folder.id;
+                } else if (folder.displayName === '_JAS_Pipeline') {
+                    this.jasPipelineFolderId = folder.id;
+                } else if (folder.displayName === '_JAS_Scheduled') {
+                    this.jasScheduledFolderId = folder.id;
+                } else if (this.personas.includes(folder.displayName)) {
+                    this.folderIds[folder.displayName] = folder.id;
+                }
+            }
+            console.log("[WorkerService] Initialized Nexus folder IDs:", this.folderIds);
+        }
+
+        // Get default task list ID
+        try {
+            this.defaultTaskListId = await GraphUtility.getDefaultTaskList(accessToken);
+            console.log("[WorkerService] Initialized default task list ID:", this.defaultTaskListId);
+        } catch (e) {
+            console.error("[WorkerService] Failed to get default task list ID (Graph ToDo API may not support this token or tenant):", e.message);
+            this.defaultTaskListId = null;
+        }
+
+        if (this.nexusFolderId && Object.keys(this.folderIds).length > 0) {
+            this.initializationAttempted = true;
+        } else {
+            console.warn("[WorkerService] Folder initialization failed or yielded no folders. Will retry next polling cycle.");
+            this.initializationAttempted = false;
+        }
+    }
+
+    async pollAllFolders(accessToken) {
+        if (!Dispatcher.requestPollWindow()) {
+            console.log("[WorkerService] 🛑 Distributor denied poll window due to active 429 cooldowns or quota exhaustion. Polling skipped this cycle.");
+            return;
+        }
+
+        if (accessToken === 'MOCK_TOKEN_AI_STUDIO_ONLY') {
+            console.log("[WorkerService] Sandbox Mode Detected via token: Skipping Microsoft Graph polling for this queue message.");
+            return;
+        }
+
+        // Just-in-time initialization in case the worker booted in sandbox mode but later received a real token
+        if (!this.initializationAttempted) {
+            console.log("[WorkerService] Uninitialized Graph Folder IDs detected. Attempting JIT Initialization with real token...");
+            try {
+                await this.initializeFolders(accessToken);
+            } catch (e) {
+                console.error("[WorkerService] JIT Graph Initialization failed:", e);
+                return;
+            }
+        }
+
+        // 2. Poll Persona Mail Folders and System Folders
+        const foldersToPoll = [...this.personas, '_JAS_Pipeline'];
+
+        for (const personaOrFolder of foldersToPoll) {
+            let persona = personaOrFolder;
+            let folderId = this.folderIds[personaOrFolder];
+            
+            // If it's the specific JD Pipeline folder, treat it as 'Analyst' for processing purposes
+            if (personaOrFolder === '_JAS_Pipeline') {
+                persona = 'Analyst';
+                folderId = this.jasPipelineFolderId;
+            }
+            
+            // Re-fetch child folders periodically or if missing
+            if (!folderId && this.nexusFolderId) {
+                try {
+                    const childRes = await fetch(`https://graph.microsoft.com/v1.0/me/mailFolders/${this.nexusFolderId}/childFolders`, {
+                        headers: { 'Authorization': `Bearer ${accessToken}` }
+                    });
+                    const childData = await childRes.json();
+                    for (const folder of childData.value) {
+                        if (this.personas.includes(folder.displayName)) {
+                            this.folderIds[folder.displayName] = folder.id;
+                        }
+                    }
+                    folderId = this.folderIds[persona];
+                } catch (e) {
+                    console.error(`[WorkerService] Failed to dynamically resolve folder ID for ${persona}:`, e);
+                }
+            }
+            
+            if (!folderId) continue;
+
+            // --- Poll 'In Progress' for dependency resolution ---
+            try {
+                const inProgressFolderId = await GraphUtility.ensureFolder(accessToken, 'In Progress', folderId);
+                const inProgressMessages = await GraphUtility.getMessagesFromFolder(accessToken, inProgressFolderId);
+                if (inProgressMessages && inProgressMessages.length > 0) {
+                    for (const msg of inProgressMessages) {
+                        try {
+                            const dependencyProp = msg.singleValueExtendedProperties && msg.singleValueExtendedProperties.find(prop => prop.id.includes('Name NexusDependencyIds'));
+                            if (dependencyProp && dependencyProp.value) {
+                                const depIds = dependencyProp.value.split(',');
+                                let allResolved = true;
+                                for (const depIdRaw of depIds) {
+                                    try {
+                                        if (depIdRaw.startsWith('task_')) {
+                                            const rawTaskId = depIdRaw.substring(5);
+                                            if (this.defaultTaskListId) {
+                                                const depTask = await GraphUtility.getTask(accessToken, this.defaultTaskListId, rawTaskId);
+                                                if (depTask.status !== 'completed' && depTask.percentComplete !== 100) {
+                                                    allResolved = false;
+                                                    break;
+                                                }
+                                            }
+                                        } else if (depIdRaw.startsWith('msg_')) {
+                                            const rawMsgId = depIdRaw.substring(4);
+                                            const depMsg = await GraphUtility.getMessageByInternetId(accessToken, rawMsgId);
+                                            if (depMsg.parentFolderId !== this.completedFolderId && depMsg.parentFolderId !== this.deletedItemsFolderId) {
+                                                allResolved = false;
+                                                break;
+                                            }
+                                        } else {
+                                            const depMsg = await GraphUtility.getMessage(accessToken, depIdRaw);
+                                            if (depMsg.parentFolderId !== this.completedFolderId && depMsg.parentFolderId !== this.deletedItemsFolderId) {
+                                                allResolved = false;
+                                                break;
+                                            }
+                                        }
+                                    } catch (e) {
+                                        if (!e.message.includes('404')) {
+                                            allResolved = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                
+                                if (allResolved) {
+                                    console.log(`[WorkerService] All dependencies resolved for item in In Progress. Moving back to ${persona} folder: "${msg.subject}"`);
+                                    
+                                    const safePayload = {
+                                        flag: { flagStatus: "notFlagged" },
+                                        singleValueExtendedProperties: [
+                                            { id: "SystemTime 0x0F02", value: null },
+                                            { id: "String {00020329-0000-0000-C000-000000000046} Name NexusDependencyIds", value: null }
+                                        ]
+                                    };
+                                    try { await GraphUtility.removeMessagePin(accessToken, msg.id); } catch(pinErr) {}
+                                    await GraphUtility.updateMessage(accessToken, msg.id, safePayload);
+                                    
+                                    await GraphUtility.moveMessage(accessToken, msg.id, folderId);
+                                }
+                            }
+                        } catch (err) {
+                            console.error(`[WorkerService] Error resolving dependencies in In Progress:`, err);
+                        }
+                    }
+                }
+            } catch (err) {
+                 // Folder might not exist yet
+            }
+            // ----------------------------------------------------
+
+            try {
+                console.log(`[WorkerService] Polling ${persona} mail folder...`);
+                const messages = await GraphUtility.getMessagesFromFolder(accessToken, folderId);
+                
+                if (messages && messages.length > 0) {
+                    for (const msg of messages) {
+                        try {
+                            let isPinned = msg.flag && msg.flag.flagStatus === 'flagged';
+                            
+                            const hasPinProp = msg.singleValueExtendedProperties && msg.singleValueExtendedProperties.some(prop => prop.id === 'SystemTime 0x0F02');
+                            if (hasPinProp) {
+                                 isPinned = true;
+                            }
+
+                            if (isPinned) {
+                                const dependencyProp = msg.singleValueExtendedProperties && msg.singleValueExtendedProperties.find(prop => prop.id.includes('Name NexusDependencyIds'));
+                                if (dependencyProp && dependencyProp.value) {
+                                    const depIds = dependencyProp.value.split(',');
+                                    let allResolved = true;
+                                    for (const depIdRaw of depIds) {
+                                        try {
+                                            if (depIdRaw.startsWith('task_')) {
+                                                const rawTaskId = depIdRaw.substring(5);
+                                                if (this.defaultTaskListId) {
+                                                    const depTask = await GraphUtility.getTask(accessToken, this.defaultTaskListId, rawTaskId);
+                                                    if (depTask.status !== 'completed' && depTask.percentComplete !== 100) {
+                                                        allResolved = false;
+                                                        break;
+                                                    }
+                                                }
+                                            } else if (depIdRaw.startsWith('msg_')) {
+                                                const rawMsgId = depIdRaw.substring(4);
+                                                const depMsg = await GraphUtility.getMessageByInternetId(accessToken, rawMsgId);
+                                                if (depMsg.parentFolderId !== this.completedFolderId && depMsg.parentFolderId !== this.deletedItemsFolderId) {
+                                                    allResolved = false;
+                                                    break;
+                                                }
+                                            } else {
+                                                // Legacy fallback
+                                                const depMsg = await GraphUtility.getMessage(accessToken, depIdRaw);
+                                                if (depMsg.parentFolderId !== this.completedFolderId && depMsg.parentFolderId !== this.deletedItemsFolderId) {
+                                                    allResolved = false;
+                                                    break;
+                                                }
+                                            }
+                                        } catch (e) {
+                                            if (e.message.includes('404')) {
+                                                // Item was permanently deleted, so the dependency is considered resolved/trashed
+                                            } else {
+                                                allResolved = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+
+                                    if (allResolved) {
+                                        console.log(`[WorkerService] All dependencies resolved for pinned item "${msg.subject}". Unpinning to resume processing.`);
+                                        
+                                        const safePayload = {
+                                            flag: { flagStatus: "notFlagged" },
+                                            singleValueExtendedProperties: [
+                                                { id: "SystemTime 0x0F02", value: null },
+                                                { id: "String {00020329-0000-0000-C000-000000000046} Name NexusDependencyIds", value: null } // Clear dependencies
+                                            ]
+                                        };
+                                        try { await GraphUtility.removeMessagePin(accessToken, msg.id); } catch(pinErr) {}
+                                        await GraphUtility.updateMessage(accessToken, msg.id, safePayload);
+                                        
+                                        isPinned = false; // no longer pinned for the processing phase below
+                                    } else {
+                                        console.log(`[WorkerService] Item "${msg.subject}" is still waiting on pending FaaQ dependencies. Skipping until resolved.`);
+                                        continue;
+                                    }
+                                } else {
+                                    // Pinned without explicit tracking dependencies
+                                    if (msg.categories && msg.categories.includes('Nexus: Delegated') && (!msg.categories.includes('Nexus: Reviewed'))) {
+                                        console.log(`[WorkerService] Auto-unpinning mistakenly pinned un-reviewed delegated item "${msg.subject}".`);
+                                        const safePayload = {
+                                            flag: { flagStatus: "notFlagged" },
+                                            singleValueExtendedProperties: [{ id: "SystemTime 0x0F02", value: null }] // Clear legacy pin
+                                        };
+                                        try { await GraphUtility.removeMessagePin(accessToken, msg.id); } catch(e){}
+                                        await GraphUtility.updateMessage(accessToken, msg.id, safePayload);
+                                        isPinned = false; // allow to fall through to processItem
+                                    } else {
+                                        // (maybe REQUEST_FEEDBACK or NOTIFY_HUMAN waiting on a reply)
+                                        console.log(`[WorkerService] Item in ${persona} folder is pinned (awaiting generic action): "${msg.subject}". Skipping until human unpins it.`);
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            // "If an item is in a persona folder, it needs to be processed. No exceptions."
+                            console.log(`[WorkerService] Found item in ${persona} folder, processing: "${msg.subject}"`);
+                            
+                            await this.processItem(accessToken, msg, 'email', persona, false, (personaOrFolder === '_JAS_Pipeline'));
+                        } catch (msgError) {
+                            console.error(`[WorkerService] Failed to process message "${msg.subject}" in ${persona} folder:`, msgError);
+                        }
+                    }
+                }
+            } catch (e) {
+                console.error(`[WorkerService] Error polling ${persona} folder:`, e);
+            }
+        }
+
+        // 3. Poll Quarantine Folder
+        if (this.quarantineFolderId) {
+            try {
+                console.log(`[WorkerService] Polling Quarantine mail folder...`);
+                const messages = await GraphUtility.getMessagesFromFolder(accessToken, this.quarantineFolderId);
+                if (messages && messages.length > 0) {
+                    for (const msg of messages) {
+                         try {
+                             const hasPinProp = msg.singleValueExtendedProperties && msg.singleValueExtendedProperties.some(prop => prop.id === 'SystemTime 0x0F02');
+                             const isPinned = hasPinProp || (msg.flag && msg.flag.flagStatus === 'flagged');
+
+                             // "Getting out of quarantine means pinning the item in the Quarantine (Q) folder."
+                             if (isPinned) {
+                                  console.log(`[WorkerService] Found pinned item in Quarantine, sending to Clerk: "${msg.subject}"`);
+                                  await this.processItem(accessToken, msg, 'email', 'Clerk', true);
+                             }
+                         } catch (qErr) {
+                             console.error(`[WorkerService] Failed to process message "${msg.subject}" in Quarantine:`, qErr);
+                         }
+                    }
+                }
+            } catch (e) {
+                console.error(`[WorkerService] Error polling Quarantine folder:`, e);
+            }
+        }
+    }
+
+    async processItem(accessToken, item, type, forcedPersona = null, isFromQuarantine = false, isFromJASPipeline = false) {
+        const title = type === 'task' ? item.title : item.subject;
+        console.log(`[WorkerService] Processing ${type}: ${title}`);
+        
+        try {
+            // SECURITY CHECK for Emails and Tasks (Whitelist Verification)
+            const content = type === 'task' ? (item.body?.content || '') : (item.body?.content || '');
+            
+            // Collect metadata for verification
+            const metadata = {};
+            if (item.categories) metadata.categories = item.categories;
+            
+            metadata.title = title;
+            metadata.subject = title;
+
+            // Extract custom extended properties if they exist
+            if (item.singleValueExtendedProperties) {
+                for (const prop of item.singleValueExtendedProperties) {
+                    const match = prop.id.match(/String \{00020329-0000-0000-C000-000000000046\} Name (.*)/);
+                    if (match) {
+                        metadata[match[1]] = prop.value;
+                    }
+                }
+            }
+
+            // Use the native createdDateTime from the Graph API item
+            if (item.createdDateTime) {
+                metadata.createdDateTime = item.createdDateTime;
+            }
+
+            console.log(`[WorkerService] Authorization phase starting for "${title}"...`);
+
+            let isAuthorized = false;
+            
+            const hasPinProp = item.singleValueExtendedProperties && item.singleValueExtendedProperties.some(prop => prop.id === 'SystemTime 0x0F02');
+            const isPinnedItem = hasPinProp || (item.flag && item.flag.flagStatus === 'flagged');
+
+            if (isFromQuarantine) {
+                console.log(`[WorkerService] Item released from Quarantine by human pinning. Authorizing.`);
+                isAuthorized = true;
+            } else if (this.personas.includes(forcedPersona)) {
+                // "The architecture does this for us. if an item is in a persona folder, it needs to be processed. No exceptions."
+                console.log(`[WorkerService] Item in Persona folder "${forcedPersona}" is automatically authorized by architecture.`);
+                isAuthorized = true;
+            } else if (isPinnedItem) {
+                console.log(`[WorkerService] Item is already pinned (waiting), authorizing re-evaluation.`);
+                isAuthorized = true;
+            } else {
+                isAuthorized = SecurePipeline.verifyAndConsumeCommand(title, content, metadata);
+            }
+            
+            if (!isAuthorized) {
+                console.error(`[WorkerService] SECURITY REJECTION: ${type} "${title}" failed whitelist verification. Metadata: ${JSON.stringify(metadata)}`);
+                
+                if (type === 'email') {
+                    // Move unauthorized email to Quarantine folder
+                    if (this.quarantineFolderId) {
+                        await GraphUtility.moveMessage(accessToken, item.id, this.quarantineFolderId);
+                    } else if (this.completedFolderId) {
+                        await GraphUtility.moveMessage(accessToken, item.id, this.completedFolderId);
+                    }
+                } else if (type === 'task') {
+                    // Tasks don't have a quarantine folder, so they get marked completed
+                    await GraphUtility.updateTask(accessToken, this.defaultTaskListId, item.id, {
+                        status: 'completed'
+                    });
+                }
+                return; // Stop processing
+            }
+
+            // 1. Determine Persona and Target Folder
+            let persona = forcedPersona;
+            let targetFolderName = '_Brain_Ingest';
+            let extendedPropName = 'Nexus.Task.Summary';
+            let categoryToApply = 'MSA: Project';
+
+            if (type === 'task') {
+                const categories = item.categories || [];
+                const titleLower = title.toLowerCase();
+
+                if (categories.includes('JAS Forensics') || titleLower.includes('forensic') || titleLower.includes('jas')) {
+                    persona = 'JAS';
+                    targetFolderName = 'JAS_Forensics';
+                    extendedPropName = 'Nexus.JAS.Forensics';
+                    categoryToApply = 'MSA: JAS';
+                } else if (categories.includes('Project Analysis') || titleLower.includes('project')) {
+                    persona = 'Analyst';
+                    targetFolderName = '_Brain_Ingest';
+                    extendedPropName = 'Nexus.Project.Analysis';
+                    categoryToApply = 'MSA: Project';
+                } else {
+                    // Default fallback
+                    persona = 'Analyst';
+                    targetFolderName = '_Brain_Ingest';
+                    extendedPropName = 'Nexus.Task.Summary';
+                    categoryToApply = 'MSA: Task';
+                }
+            } else {
+                // Email from persona folder
+                targetFolderName = forcedPersona; // e.g. Analyst, Architect
+                extendedPropName = `Nexus.${forcedPersona}.Analysis`;
+                categoryToApply = 'Nexus: Review';
+                // persona is already set from forcedPersona
+            }
+
+            const systemPrompt = PERSONA_PROMPTS[persona] || PERSONA_PROMPTS['Analyst'];
+            let contentToProcess = type === 'task' ? (item.body?.content || '') : (item.body?.content || '');
+            
+            // SECURITY/FEATURE CHECK: Fetch and append attachments for full context
+            if (item.hasAttachments) {
+                try {
+                    const attUrl = type === 'task' 
+                        ? `https://graph.microsoft.com/v1.0/me/todo/lists/${this.defaultTaskListId}/tasks/${item.id}/attachments?$select=id,name,contentType,contentBytes`
+                        : `https://graph.microsoft.com/v1.0/me/messages/${item.id}/attachments?$select=id,name,contentType,contentBytes`;
+                    
+                    const attRes = await fetch(attUrl, {
+                        headers: { 'Authorization': `Bearer ${accessToken}` }
+                    });
+                    if (attRes.ok) {
+                        const attData = await attRes.json();
+                        if (attData.value && attData.value.length > 0) {
+                            contentToProcess += `\n\n--- [ATTACHMENTS INCLUDED FOR ANALYSIS] ---\n`;
+                            for (const att of attData.value) {
+                                // Skip internal state and previously generated metadata
+                                if (att.name === 'nexus-metadata.json' || att.name.startsWith('Nexus Analysis')) continue;
+                                
+                                const buffer = Buffer.from(att.contentBytes || '', 'base64');
+                                const ext = (path.extname(att.name) || '').toLowerCase();
+
+                                if (ext === '.pdf') {
+                                    try {
+                                        const parser = new PDFParse({ data: buffer });
+                                        const parsed = await parser.getText();
+                                        const text = parsed.text;
+                                        await parser.destroy();
+                                        const truncText = text.length > 100000 ? text.substring(0, 100000) + '...[TRUNCATED]' : text;
+                                        contentToProcess += `\n\n--- Attachment: ${att.name} (PDF Document) ---\n${truncText}`;
+                                    } catch (err) {
+                                        console.log(`[WorkerService] Failed to parse PDF ${att.name}:`, err.message);
+                                        contentToProcess += `\n\n--- Attachment: ${att.name} (PDF Document) ---\n(Failed to parse PDF content)`;
+                                    }
+                                } else if (ext === '.docx') {
+                                    try {
+                                        const result = await mammoth.extractRawText({ buffer });
+                                        const text = result.value;
+                                        const truncText = text.length > 100000 ? text.substring(0, 100000) + '...[TRUNCATED]' : text;
+                                        contentToProcess += `\n\n--- Attachment: ${att.name} (DOCX Document) ---\n${truncText}`;
+                                    } catch (err) {
+                                        console.log(`[WorkerService] Failed to parse DOCX ${att.name}:`, err.message);
+                                        contentToProcess += `\n\n--- Attachment: ${att.name} (DOCX Document) ---\n(Failed to parse DOCX content)`;
+                                    }
+                                } else if (att.contentType === 'text/html' || att.contentType === 'text/plain' || att.contentType === 'application/json' || att.contentType === 'application/xml') {
+                                    const text = buffer.toString('utf8');
+                                    // Truncate to reasonable length to avoid quota blowing
+                                    const truncText = text.length > 100000 ? text.substring(0, 100000) + '...[TRUNCATED]' : text;
+                                    contentToProcess += `\n\n--- Attachment: ${att.name} (${att.contentType}) ---\n${truncText}`;
+                                } else {
+                                    contentToProcess += `\n\n--- Attachment: ${att.name} (${att.contentType}) ---\n(Binary/Complex file type. Name provided, but raw bytes omitted. Please infer content from context or email body if possible.)`;
+                                }
+                            }
+                        }
+                    }
+                } catch (e) {
+                    console.log(`[WorkerService] Failed to parse attachments for ${title}:`, e.message);
+                }
+            }
+            
+            const prompt = `${systemPrompt}\n\n${type === 'task' ? 'Task Subject' : 'Email Subject'}: ${title}\n\nContent:\n${contentToProcess}`;
+            
+            console.log(`[WorkerService] Dispatching AI Request for persona: ${persona}...`);
+            
+            const envelope = {
+                id: `worker_process_${type}_${item.id}_${Date.now()}`,
+                type: 'QUICK_ANALYSIS',
+                payload: { highFidelity: prompt }
+            };
+
+            const response = await executeAiRequest(envelope);
+            if (response.status === 'WAIT') {
+                 console.log(`[WorkerService] AI Quota Exhausted (WAIT) for ${type}. Skipping Graph write-back but marking as Needs Intervention.`);
+                 // Proceed to DELEGATE_TO_CLIENT logic
+                 response.result = { instruction: 'DELEGATE_TO_CLIENT' };
+            } else if (response.status !== 'SUCCESS') {
+                throw new Error(`AI Execution Failed: ${response.reason}`);
+            }
+
+            if (response.result && response.result.instruction === 'DELEGATE_TO_CLIENT') {
+                console.log(`[WorkerService] AI Quota Exhausted (DELEGATE_TO_CLIENT) for ${type}. Skipping Graph write-back.`);
+                try {
+                    const nexusFolderId = await GraphUtility.ensureFolder(accessToken, 'Nexus');
+                    const needsInterventionId = await GraphUtility.ensureFolder(accessToken, 'Needs Intervention', nexusFolderId);
+                    
+                    if (type === 'email') {
+                        await GraphUtility.updateMessage(accessToken, item.id, {
+                            categories: item.categories ? [...new Set([...item.categories, 'Nexus: Route M'])] : ['Nexus: Route M'],
+                            flag: { flagStatus: "flagged" }
+                        });
+                        await GraphUtility.moveMessage(accessToken, item.id, needsInterventionId);
+                        console.log(`[WorkerService] Moved item ${item.id} to Needs Intervention folder.`);
+                    } else if (type === 'task') {
+                        await GraphUtility.updateTask(accessToken, this.defaultTaskListId, item.id, {
+                            categories: item.categories ? [...new Set([...item.categories, 'Nexus: Route M'])] : ['Nexus: Route M']
+                        });
+                        console.log(`[WorkerService] Categorized task ${item.id} with Route M.`);
+                    }
+                } catch (err) {
+                    console.error(`[WorkerService] Failed to move DELEGATE_TO_CLIENT item to Needs Intervention folder:`, err);
+                }
+                return;
+            }
+
+            let aiOutput = response.result.text;
+            console.log(`[WorkerService] ${persona} output generated for ${type}.`);
+            // We look for any JSON block. It could be an array or an object.
+            const blockRegex = /```json\s*([\s\S]*?)\s*```/g;
+            const matches = Array.from(aiOutput.matchAll(blockRegex));
+            
+            let isComplete = false;
+            let isPendingRag = false;
+            let dependencyIds = [];
+            let delegateToPersona = null;
+            let targetDelegatedFolderId = null;
+            let notifyHumanAction = null;
+
+            if (matches.length > 0) {
+                // Extract the text without the raw JSON block for public viewing
+                aiOutput = aiOutput.replace(blockRegex, '').trim();
+
+                for (const match of matches) {
+                    try {
+                        const parsedData = JSON.parse(match[1]);
+                        const actions = Array.isArray(parsedData) ? parsedData : [parsedData];
+                        
+                        for (const actionData of actions) {
+                            if (!actionData || typeof actionData !== 'object') continue;
+                            
+                            if (actionData.action === 'DELEGATE_TASK') {
+                            console.log(`[WorkerService] ${persona} delegates task to ${actionData.persona}`);
+                            
+                            // Ensure Nexus folder exists
+                            const nexusFolderId = await GraphUtility.ensureFolder(accessToken, 'Nexus');
+                            
+                            // Ensure Target Persona subfolder exists
+                            const delegatedFolderId = await GraphUtility.ensureFolder(accessToken, actionData.persona, nexusFolderId);
+                            
+                            delegateToPersona = actionData.persona;
+                            targetDelegatedFolderId = delegatedFolderId;
+                            
+                            const delegationHeader = `
+                                <div style="background-color: #fcebd7; padding: 10px; border-left: 4px solid #d18721; margin-bottom: 16px;">
+                                    <strong>Status:</strong> Needs Processing by ${actionData.persona}<br>
+                                    <strong>Parent Context:</strong> ${title}<br>
+                                    <strong>Source:</strong> Delegated from ${persona}
+                                </div>
+                            `;
+
+                            aiOutput = delegationHeader + '\n\n' + actionData.body + '\n\n' + aiOutput;
+                            aiOutput += `\n\n✅ **System Notice:** Document transferred to ${actionData.persona}'s Nexus folder for processing. Originating task: "${title}".`;
+                        }
+                        else if (actionData.action === 'NOTIFY_HUMAN') {
+                            notifyHumanAction = actionData;
+                            console.log(`[WorkerService] ${persona} requesting human intervention: ${actionData.subject}`);
+                            
+                            const userProfile = await GraphUtility.getUserProfile(accessToken);
+                            const userEmail = userProfile.mail || userProfile.userPrincipalName;
+                            
+                            const notifyHeader = `
+                                <div style="background-color: #fde7e9; padding: 10px; border-left: 4px solid #da3b01; margin-bottom: 16px;">
+                                    <strong>Status:</strong> HUMAN INTERVENTION REQUIRED<br>
+                                    <strong>Context:</strong> Regarding "${title}"<br>
+                                    <strong>Persona:</strong> ${persona}<br>
+                                    <strong>Action Required:</strong> Please provide the requested information. <b>CRITICAL: You MUST move your reply or the requested file into the "Nexus/${persona}" folder</b> so the AI can process it. The AI does not monitor your general Inbox.
+                                </div>
+                            `;
+
+                            await GraphUtility.sendMail(
+                                accessToken, 
+                                userEmail, 
+                                `Attention Required: ${actionData.subject}`, 
+                                notifyHeader + actionData.body
+                            );
+                            
+                            aiOutput += `\n\n✅ **System Notice:** User has been notified via email regarding this request. Context: "${title}".`;
+                        }
+                        else if (actionData.action === 'REQUEST_FEEDBACK') {
+                            console.log(`[WorkerService] ${persona} requesting stakeholder feedback: ${actionData.subject}`);
+                            
+                            const feedbackHeader = `
+                                <div style="background-color: #f3f2f1; padding: 10px; border-left: 4px solid #0078d4; margin-bottom: 16px;">
+                                    <strong>Context:</strong> Feedback Requested on "${title}"<br>
+                                    <strong>Persona:</strong> ${persona}<br>
+                                    <strong>Stakeholder Notice:</strong> ${actionData.message}
+                                </div>
+                                <hr style="border: 0; border-top: 1px solid #edebe9; margin: 16px 0;" />
+                            `;
+
+                            for (const recipient of actionData.recipients || []) {
+                                try {
+                                    await GraphUtility.sendMail(
+                                        accessToken, 
+                                        recipient, 
+                                        actionData.subject, 
+                                        feedbackHeader + contentToProcess // FIXED: bodyHtml was undefined
+                                    );
+                                } catch (err) {
+                                    console.error(`[WorkerService] Failed to send feedback request to ${recipient}`, err);
+                                }
+                            }
+                            
+                            aiOutput += `\n\n✅ **System Notice:** Feedback request sent to ${actionData.recipients?.join(', ')}. Context: "${title}".`;
+                        }
+                        else if (actionData.action === 'CREATE_ATOMIC_TASKS' && Array.isArray(actionData.tasks) && this.defaultTaskListId) {
+                            console.log(`[WorkerService] ${persona} promoting ${actionData.tasks.length} atomic tasks to ToDo list`);
+                            
+                            try {
+                                for (const t of actionData.tasks) {
+                                    const createdTask = await GraphUtility.createTask(
+                                        accessToken,
+                                        this.defaultTaskListId,
+                                        t.title,
+                                        t.body ? marked.parse(t.body) : '',
+                                        t.categories || ['Nexus: Execution'],
+                                        'html',
+                                        t.customProperties || {},
+                                        t.importance || 'normal'
+                                    );
+                                    
+                                    if (createdTask && createdTask.id) {
+                                        dependencyIds.push(`task_${createdTask.id}`);
+                                    }
+                                }
+                            } catch (err) {
+                                console.error(`[WorkerService] Failed to create atomic tasks:`, err);
+                            }
+                            
+                            aiOutput += `\n\n✅ **System Notice:** Successfully promoted ${actionData.tasks.length} tasks to ToDo list for scheduling and execution.`;
+                        }
+                        else if (actionData.action === 'COMPLETE') {
+                            console.log(`[WorkerService] ${persona} marked task as COMPLETE`);
+                            isComplete = true;
+                            aiOutput += `\n\n✅ **System Notice:** Analysis complete. Item will be moved to the Completed folder.`;
+                        }
+                        else if (actionData.action === 'INGEST_RAG') {
+                            console.log(`[WorkerService] ${persona} requesting RAG ingestion`);
+                            const payloadText = actionData.content || 'No content provided';
+                            const payloadSubject = actionData.subject || 'Knowledge Retained';
+                            
+                            try {
+                                const embedResponse = await executeAiRequest({ 
+                                    type: 'EMBEDDING', 
+                                    payload: { lowLatency: payloadText } 
+                                });
+                                
+                                if (embedResponse.status === 'SUCCESS' && embedResponse.result) {
+                                    const vectorId = `ingest_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+                                    db.upsertVector(vectorId, payloadText, embedResponse.result, {
+                                        source: 'NEXUS_PERSONA',
+                                        persona: persona,
+                                        subject: payloadSubject,
+                                        date: new Date().toISOString()
+                                    });
+                                    aiOutput += `\n\n✅ **System Notice:** Knowledge successfully ingested into the vector database. Subject: "${payloadSubject}".`;
+                                    isComplete = true; // Lock released, ready to move
+                                } else {
+                                    aiOutput += `\n\n⏳ **System Notice:** RAG Ingestion queued or delayed. Item placed in Pending lock.`;
+                                    isComplete = false;
+                                    isPendingRag = true;
+                                }
+                            } catch (e) {
+                                console.error(`[WorkerService] Error during INGEST_RAG:`, e);
+                                aiOutput += `\n\n⚠️ **System Warning:** Failed to ingest knowledge. Error: ${e.message}`;
+                                isComplete = false;
+                                isPendingRag = true;
+                            }
+                        }
+                        }
+                    } catch (err) {
+                        console.error("[WorkerService] Failed to parse and execute action:", err.message);
+                        aiOutput += `\n\n⚠️ **System Warning:** Failed to execute AI action. Block could not be parsed or executed correctly.`;
+                    }
+                }
+            } else {
+                console.log(`[WorkerService] No explicit JSON action found from ${persona}. Defaulting to COMPLETE.`);
+                isComplete = true;
+            }
+            
+            // 2. Graph Write-Back
+            const formattedOutput = marked.parse(aiOutput);
+            
+            // Dynamic theme based on state
+            let stateLabel = 'Analysis Saved - Pending Next Action';
+            let stateColor = '#0078d4'; // Default blue
+            let bgColor = '#f3f2f1';
+
+            if (isComplete) {
+                stateLabel = 'Completed';
+                stateColor = '#107c41'; // Green
+                bgColor = '#dff6dd';
+            } else if (matches.some(m => m[1].includes('NOTIFY_HUMAN'))) {
+                stateLabel = 'Blocked - Waiting on Human';
+                stateColor = '#da3b01'; // Red
+                bgColor = '#fde7e9';
+            } else if (matches.some(m => m[1].includes('REQUEST_FEEDBACK'))) {
+                stateLabel = 'Awaiting Participant Feedback';
+                stateColor = '#0078d4'; // Blue
+                bgColor = '#f3f2f1';
+            } else if (matches.some(m => m[1].includes('DELEGATE_TASK'))) {
+                stateLabel = 'Delegated - Awaiting Sub-persona';
+                stateColor = '#d18721'; // Orange
+                bgColor = '#fcebd7';
+            }
+
+            const statusBlock = `
+                <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: ${bgColor}; border-left: 4px solid ${stateColor}; padding: 12px; margin-bottom: 20px; border-radius: 4px;">
+                    <h3 style="margin-top: 0; color: ${stateColor}; font-size: 16px;">Nexus AI Log (${persona}) &mdash; ${stateLabel}</h3>
+                    <div style="font-size: 14px; color: #323130;">
+                        ${formattedOutput}
+                    </div>
+                </div>
+                <hr style="border: 0; border-top: 1px solid #edebe9; margin-bottom: 20px;" />
+            `;
+            
+            const currentBodyHtml = type === 'task' ? (item.body?.content || '') : (item.body?.content || '');
+            const newBody = `${statusBlock}${currentBodyHtml}`;
+            const newSubject = title.startsWith('[NEXUS]') ? title : `[NEXUS] ${title}`;
+
+            if (type === 'task') {
+                let updatedCategories = item.categories ? item.categories.filter(c => c !== 'Pinned') : [];
+                if (!updatedCategories.includes('Nexus: Reviewed')) updatedCategories.push('Nexus: Reviewed');
+                
+                const needsAction = matches.some(m => m[1].includes('NOTIFY_HUMAN') || m[1].includes('REQUEST_FEEDBACK'));
+                let importance = 'normal';
+                if (needsAction) {
+                    importance = 'high';
+                }
+                
+                // For tasks, Microsoft Graph To-Do doesn't strictly support singleValueExtendedProperties on tasks the same way mail does,
+                // but we can just use categories for pinning and FaaQ lookup can be done using title if needed, 
+                // or we can try to append Dependency IDs to the task body as a fallback. 
+                // However, we will assume DELEGATE_TASK from a Todo Task puts the delegation IDs locally if we want...
+                // Actually FaaQ primarily applies to emails in Persona folders. Tasks are simpler.
+                
+                await GraphUtility.updateTask(accessToken, this.defaultTaskListId, item.id, {
+                    title: newSubject,
+                    importance: importance,
+                    body: {
+                        contentType: 'html',
+                        content: newBody + (dependencyIds.length > 0 ? `<div style="display:none;" id="nexus-deps">${dependencyIds.join(',')}</div>` : '')
+                    },
+                    categories: updatedCategories,
+                    ...(isComplete ? { status: 'completed' } : {})
+                });
+                console.log(`[WorkerService] Updated task ${item.id} with AI results. Pinned: ${needsAction}`);
+            } else {
+                const needsHuman = matches.some(m => m[1].includes('NOTIFY_HUMAN') || m[1].includes('REQUEST_FEEDBACK'));
+                const needsAction = needsHuman || (dependencyIds && dependencyIds.length > 0);
+                
+                let updatedCategories = item.categories ? item.categories.filter(c => c !== 'Pinned') : [];
+                if (!needsAction && !updatedCategories.includes('Nexus: Reviewed')) {
+                    updatedCategories.push('Nexus: Reviewed');
+                }
+                
+                if (item.isDraft === false) {
+                    // Body and subject are read-only for sent/received emails in MS Graph.
+                    
+                    if (isComplete || needsAction || matches.some(m => m[1].includes('DELEGATE_TASK'))) {
+                        // Forward/Reply method to make it mutable in a conversational thread
+                        console.log(`[WorkerService] Email ${item.id} is not a draft and requires interaction/closure. Creating draft reply.`);
+                        try {
+                            await GraphUtility.createDraftReply(accessToken, item.id, statusBlock);
+                        } catch (e) {
+                            console.warn(`[WorkerService] createDraftReply failed, falling back to attachment. Error: ${e.message}`);
+                            await GraphUtility.addHtmlItemAttachment(accessToken, item.id, `Nexus Analysis - ${stateLabel}`, statusBlock);
+                        }
+                    } else {
+                        // Attachment method for ongoing analysis reports
+                        console.log(`[WorkerService] Email ${item.id} is an ongoing immutable item. Attaching Post item.`);
+                        await GraphUtility.addHtmlItemAttachment(accessToken, item.id, `Nexus Analysis - ${stateLabel}`, statusBlock);
+                    }
+                    
+                    if (needsAction) {
+                        console.log(`[WorkerService] Email ${item.id} needs action, flagging it.`);
+                        try {
+                            const extendedProps = [];
+                            if (dependencyIds && dependencyIds.length > 0) {
+                                extendedProps.push({
+                                    id: "String {00020329-0000-0000-C000-000000000046} Name NexusDependencyIds",
+                                    value: dependencyIds.join(',')
+                                });
+                            }
+                            
+                            let timeframe = notifyHumanAction ? (notifyHumanAction.timeframe || 'no_date').toLowerCase() : 'no_date';
+                            let setReminder = notifyHumanAction ? !!notifyHumanAction.setReminder : false;
+                            
+                            let flagObj = { flagStatus: "flagged" };
+                            const now = new Date();
+                            
+                            if (timeframe !== 'no_date') {
+                                let dueDateTimeObj = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+                                let startDateTimeObj = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+                                
+                                if (timeframe === 'tomorrow') {
+                                    dueDateTimeObj.setDate(now.getDate() + 1);
+                                    startDateTimeObj.setDate(now.getDate() + 1);
+                                } else if (timeframe === 'this_week') {
+                                    const day = now.getDay();
+                                    const diff = day <= 5 ? 5 - day : 6;
+                                    dueDateTimeObj.setDate(now.getDate() + diff);
+                                } else if (timeframe === 'next_week') {
+                                    const day = now.getDay();
+                                    dueDateTimeObj.setDate(now.getDate() + (7 - day) + 5);
+                                    startDateTimeObj.setDate(now.getDate() + (7 - day) + 1);
+                                }
+                                
+                                flagObj.dueDateTime = { dateTime: dueDateTimeObj.toISOString(), timeZone: "UTC" };
+                                flagObj.startDateTime = { dateTime: startDateTimeObj.toISOString(), timeZone: "UTC" };
+                            }
+
+                            const updatePayload = {
+                                categories: updatedCategories,
+                                flag: flagObj,
+                                singleValueExtendedProperties: extendedProps.length > 0 ? extendedProps : undefined
+                            };
+                            
+                            if (setReminder) {
+                                let reminderObj = new Date(now.getTime() + 4 * 60 * 60 * 1000); // 4 hours from now
+                                updatePayload.isReminderOn = true;
+                                updatePayload.reminderDateTime = { dateTime: reminderObj.toISOString(), timeZone: "UTC" };
+                            }
+
+                            await GraphUtility.updateMessage(accessToken, item.id, updatePayload);
+                        } catch (pinErr) {
+                            console.warn(`[WorkerService] Failed to flag message: ${pinErr.message}`);
+                        }
+                    } else {
+                        try {
+                            await GraphUtility.removeMessagePin(accessToken, item.id);
+                        } catch (pinErr) {
+                            console.warn(`[WorkerService] Failed to remove message pin via DELETE, falling back to PATCH. Error: ${pinErr.message}`);
+                            const safePayload = {
+                                categories: updatedCategories,
+                                flag: { flagStatus: "notFlagged" }, // Unpin/Unflag fallback
+                                singleValueExtendedProperties: [{ id: "SystemTime 0x0F02", value: null }] // Unpin fallback legacy
+                            };
+                            await GraphUtility.updateMessage(accessToken, item.id, safePayload);
+                        }
+                    }
+                } else {
+                    // It is a draft, we can update subject and body
+                    let payload = {
+                        subject: newSubject,
+                        body: {
+                            contentType: 'html',
+                            content: newBody
+                        },
+                        categories: updatedCategories
+                    };
+                    
+                    if (needsAction) {
+                        console.log(`[WorkerService] Draft Email ${item.id} needs action, flagging it.`);
+                        payload.categories = updatedCategories;
+                        
+                        let timeframe = notifyHumanAction ? (notifyHumanAction.timeframe || 'no_date').toLowerCase() : 'no_date';
+                        let setReminder = notifyHumanAction ? !!notifyHumanAction.setReminder : false;
+                        
+                        let flagObj = { flagStatus: "flagged" };
+                        const now = new Date();
+                        
+                        if (timeframe !== 'no_date') {
+                            let dueDateTimeObj = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+                            let startDateTimeObj = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+                            
+                            if (timeframe === 'tomorrow') {
+                                dueDateTimeObj.setDate(now.getDate() + 1);
+                                startDateTimeObj.setDate(now.getDate() + 1);
+                            } else if (timeframe === 'this_week') {
+                                const day = now.getDay();
+                                const diff = day <= 5 ? 5 - day : 6;
+                                dueDateTimeObj.setDate(now.getDate() + diff);
+                            } else if (timeframe === 'next_week') {
+                                const day = now.getDay();
+                                dueDateTimeObj.setDate(now.getDate() + (7 - day) + 5);
+                                startDateTimeObj.setDate(now.getDate() + (7 - day) + 1);
+                            }
+                            
+                            flagObj.dueDateTime = { dateTime: dueDateTimeObj.toISOString(), timeZone: "UTC" };
+                            flagObj.startDateTime = { dateTime: startDateTimeObj.toISOString(), timeZone: "UTC" };
+                        }
+
+                        payload.flag = flagObj;
+                        
+                        if (setReminder) {
+                            let reminderObj = new Date(now.getTime() + 4 * 60 * 60 * 1000); // 4 hours from now
+                            payload.isReminderOn = true;
+                            payload.reminderDateTime = { dateTime: reminderObj.toISOString(), timeZone: "UTC" };
+                        }
+                        
+                        payload.singleValueExtendedProperties = payload.singleValueExtendedProperties || [];
+                        if (dependencyIds && dependencyIds.length > 0) {
+                            payload.singleValueExtendedProperties.push({
+                                id: "String {00020329-0000-0000-C000-000000000046} Name NexusDependencyIds",
+                                value: dependencyIds.join(',')
+                            });
+                        }
+                    } else {
+                        try {
+                            await GraphUtility.removeMessagePin(accessToken, item.id);
+                        } catch (e) {
+                             // Ignore error on draft unpin delete
+                        }
+                    }
+                    await GraphUtility.updateMessage(accessToken, item.id, payload);
+                }
+
+                console.log(`[WorkerService] Updated original email ${item.id} with AI results. Action state evaluated.`);
+                
+                // 5. Native Capture Routing & Persona Movement
+                const aiResult = matches.length > 0 ? JSON.parse(matches[0][1]) : {};
+                const shouldSchedule = aiResult.shouldSchedule === true || metadata.forceSync === 'true';
+
+                if (type === 'email') {
+                    if (isFromJASPipeline || shouldSchedule) {
+                        const targetFolderId = shouldSchedule ? this.jasScheduledFolderId : this.jasPipelineFolderId;
+                        if (targetFolderId && item.parentFolderId !== targetFolderId) {
+                            console.log(`[WorkerService] Native Capture: Moving email ${item.id} to ${shouldSchedule ? '_JAS_Scheduled' : '_JAS_Pipeline'}`);
+                            await GraphUtility.moveMessage(accessToken, item.id, targetFolderId);
+                        } else {
+                            console.log(`[WorkerService] Native Capture: Email ${item.id} already in target folder or target missing.`);
+                        }
+                    } else if (isComplete && this.completedFolderId) {
+                        console.log(`[WorkerService] Moving completed email ${item.id} to Completed folder`);
+                        await GraphUtility.moveMessage(accessToken, item.id, this.completedFolderId);
+                    } else if (delegateToPersona && targetDelegatedFolderId) {
+                        console.log(`[WorkerService] Moving delegated email ${item.id} to ${delegateToPersona} folder`);
+                        await GraphUtility.moveMessage(accessToken, item.id, targetDelegatedFolderId);
+                    } else if (needsAction) {
+                        try {
+                            const rootNexusId = await GraphUtility.ensureFolder(accessToken, 'Nexus');
+                            const personaFolderId = await GraphUtility.ensureFolder(accessToken, persona, rootNexusId);
+                            const inProgressFolderId = await GraphUtility.ensureFolder(accessToken, 'In Progress', personaFolderId);
+                            console.log(`[WorkerService] Moving flagged email ${item.id} to In Progress folder under ${persona}`);
+                            await GraphUtility.moveMessage(accessToken, item.id, inProgressFolderId);
+                        } catch (folderErr) {
+                            console.error(`[WorkerService] Failed to move flagged email to In Progress folder:`, folderErr.message);
+                        }
+                    }
+                }
+            }
+
+            // 4. Create ADO Work Item (Already decoupled above)
+            try {
+                const aiResult = matches.length > 0 ? JSON.parse(matches[0][1]) : {};
+                const shouldSchedule = aiResult.shouldSchedule === true || metadata.forceSync === 'true';
+
+                if (this.adoService.orgUrl && this.adoService.pat && shouldSchedule) {
+                    const adoTitle = `[${persona}] ${title}`;
+                    const internetMessageId = item.internetMessageId || item.id;
+                    const description = `Generated by Nexus AI (${persona}) from ${type}:\n\n${aiOutput}\n\nNEXUS_LINK: ${internetMessageId}`;
+                    await this.adoService.createWorkItem('Task', adoTitle, description);
+                    console.log(`[WorkerService] Created ADO Work Item for ${type} ${item.id}`);
+                    logActivity('SYNC', `ADO Sync complete: ${adoTitle}`);
+                } else {
+                    console.log(`[WorkerService] ADO Sync skipped for ${type} ${item.id} (shouldSchedule: ${shouldSchedule})`);
+                }
+            } catch (adoErr) {
+                console.error(`[WorkerService] Failed to create ADO Work Item:`, adoErr);
+            }
+
+            logActivity('INGEST', `Assimilated ${type}: "${title}"`);
+
+        } catch (e) {
+            console.error(`[WorkerService] AI Processing failed for ${type} ${item.id}:`, e);
+            
+            // If it's a persistent error, we should unpin it to prevent infinite loops
+            // But for now, just log it. If it's a "Missing permissions" error, unpinning is wise.
+            if (e.message.includes('403') || e.message.includes('401')) {
+                console.warn(`[WorkerService] Auth failure on write-back. Attempting to unpin to prevent loop.`);
+                try {
+                    await GraphUtility.removeMessagePin(accessToken, item.id);
+                } catch (unpinErr) {
+                    console.error(`[WorkerService] Could not even unpin:`, unpinErr.message);
+                }
+            }
+        }
+    }
+}
+
+export default new WorkerService();

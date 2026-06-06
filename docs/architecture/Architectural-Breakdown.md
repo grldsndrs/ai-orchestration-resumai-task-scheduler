@@ -30,10 +30,13 @@ The `Distributor` serves as the system's central nervous system—conceptually p
 - **Intent Resolution:** Intercepts tasks and determines if they can be handled by lightweight heuristics.
 - **Failover / Escalation:** Dynamically shifts traffic along tiered architectural routes (e.g., Tier 1: Gemini Pro/Flash vs. Tier 2: GitHub Models REST) based on confidence thresholds and quota ceilings.
 
-### Knowledge Layer (RAG & Ingestion)
+### Knowledge Layer (Unified RAG & Ingestion)
 
-The architecture diverges into a multi-phase system for grounding facts, mitigating hallucination via high-fidelity context structures.
+The architecture utilizes a **Unified RAG (Retrieval-Augmented Generation)** system to ground AI outputs in fact-based, user-specific evidence. This system is hierarchical and multimodal:
 
+- **eRAG (Educational RAG):** A specialized sub-segment of the RAG focused on structured learning. It ingests MindMaps (XMind, MindManager) and structured context to help the AI understand the user's "lineage" of logic and conceptual mental models.
+- **ADO Repos (Execution RAG):** Deeply integrated historical data from Azure DevOps, including work items, commits, and pull requests. This serves as the "Proof of Work" for what the user has actually implemented.
+- **StackExchange Ingestion (Applied RAG):** Ingested Q&A threads and problem-solving patterns. This bridges the gap between theoretical knowledge (eRAG) and actual code output (ADO), providing the "How-To" evidence needed for defense in depth.
 - **Backend Extraction:** Node.js endpoints strictly parse, chunk, and securely back up raw input directly to localized git storage (`gitStorageService`), eliminating data loss in event of timeout.
 - **Vector Upserting:** The system uses targeted endpoints (`/api/vector/upsert`) to map embedded skill entities and contexts dynamically from the central Agent pipeline.
 
@@ -43,19 +46,22 @@ Implements Microsoft Graph API integration via secure OAuth PKCE exchanges to bi
 
 ---
 
-## 3. High-Level Architectural Flow: Multi-Agent Workflow
+## 3. High-Level Architectural Flow
 
 The following sequence details how the robust agentic context is built via the two-phase pipeline pattern.
 
+### Multi-Agent Workflow: Two-Phase RAG and Delegation
+
 ```mermaid
 sequenceDiagram
+
     participant User
-    participant Frontend as "Frontend (Taskpane)"
-    participant Backend as "Backend Ingestion Route"
-    participant GitStore as "Local Git Store"
-    participant Dist as "Orchestrator (Distributor)"
-    participant AI as "AI Executor (Multi-Tier)"
-    participant VectorDB as "Vector Database"
+    participant Frontend as Frontend (Taskpane)
+    participant Backend as Backend Ingestion Route
+    participant GitStore as Local Git Store
+    participant Dist as Orchestrator (Distributor)
+    participant AI as AI Executor (Multi-Tier)
+    participant VectorDB as Vector Database
 
     User->>Frontend: Upload file / URL / Sync Repo
     Frontend->>Backend: Post Raw Payload
@@ -101,10 +107,13 @@ The architecture utilizes standardized Multi-Agent Patterns but injects crucial 
 - **Tier 2 (Route C):** Routes highly complex, logic-heavy planning requests to Azure `gpt-4o` integrations utilizing GitHub Models Direct REST calls.
   This tiered hierarchy allows for granular quota preservation—saving heavy GPU resources for localized logic validation and reserving cost-effective models for large document indexing.
 
-### Pattern 3: Conversation-Aware Orchestration and "Breather Protocols"
+### Pattern 3: The Application Physics Engine (Scheduler)
 
-**Standard Pattern:** Cognitive buffer allocation.
-**Implementation:** Recognizes the computational load on biological counterparts (human users) by deploying "Breather Protocols"—mandatory 15-minute buffered wind-down periods generated following complex event delegation. The context is retained within long-term agent stores, optimizing user-machine pacing.
+**Standard Pattern:** Schedulers treat calendars as collections of Date objects and allow infinite back-to-back bookings.
+**Architectural Deviation:** The system treats time as a discrete resource block ("BusLine" or `BusBar`) and applies constraint-solving physics to it. It acts as an algorithmic burnout-preventer rather than a simple date planner.
+- **AI-Driven Dimensional Extraction:** Tasks are analyzed to extract physical properties—**Voltage** (Priority), **Amperage** (Duration including a 20% Pessimistic Buffer for context switching), and **Gravity** (Time of Day preferences directing where tasks 'settle').
+- **The Breather Protocol:** The engine inherently refuses dense, back-to-back packaging. Once contiguous null chunks are secured for a task, it intentionally burns a `[[BREATHER]]` slot immediately afterward, enforcing a physiological cooldown period before the next task can be allocated.
+- **Bus Abstraction:** Transactions are calculated on a one-dimensional array of chunks via constraint solvers, committing state changes using a versioned and transactional approach (`saveBusWithRetry`).
 
 ### Pattern 4: Layered Integration (Onion Architecture) with Strict Process Segregation
 

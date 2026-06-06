@@ -21,13 +21,24 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
 
   const cleanContent = sanitizeLatex(content);
 
-  const parseBold = (text: string) => {
-    const parts = text.split(/(\*\*.*?\*\*)/g);
+  const parseInline = (text: string) => {
+    // Basic link parsing
+    let inline = text;
+    const parts = inline.split(/(\[.+?\]\(.+?\))/g);
     return parts.map((part, index) => {
-      if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
-        return <strong key={index} className="font-bold text-white">{part.slice(2, -2)}</strong>;
+      const linkMatch = part.match(/\[(.+?)\]\((.+?)\)/);
+      if (linkMatch) {
+         return <a key={index} href={linkMatch[2]} target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:text-blue-300 underline">{linkMatch[1]}</a>;
       }
-      return <span key={index}>{part}</span>;
+      
+      // Bold parsing
+      const boldParts = part.split(/(\*\*.*?\*\*)/g);
+      return boldParts.map((bPart, bIndex) => {
+          if (bPart.startsWith('**') && bPart.endsWith('**') && bPart.length >= 4) {
+            return <strong key={bIndex} className="font-bold text-white">{bPart.slice(2, -2)}</strong>;
+          }
+          return <span key={bIndex}>{bPart}</span>;
+      });
     });
   };
 
@@ -42,7 +53,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
     if (paragraphBuffer.length > 0) {
         renderedElements.push(
             <p key={`p-${renderedElements.length}`} className="text-slate-400 mb-3 leading-relaxed">
-                {parseBold(paragraphBuffer.join(' '))}
+                {parseInline(paragraphBuffer.join(' '))}
             </p>
         );
         paragraphBuffer = [];
@@ -82,19 +93,19 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
           if (trimmed.startsWith('### ')) {
               renderedElements.push(
                   <h3 key={i} className="text-sm font-bold text-indigo-400 mt-4 mb-2 uppercase tracking-wide">
-                      {parseBold(trimmed.replace(/^###\s+/, ''))}
+                      {parseInline(trimmed.replace(/^###\s+/, ''))}
                   </h3>
               );
           } else if (trimmed.startsWith('## ')) {
               renderedElements.push(
                   <h2 key={i} className="text-base font-bold text-white mt-5 mb-3 border-l-4 border-indigo-500 pl-3">
-                      {parseBold(trimmed.replace(/^##\s+/, ''))}
+                      {parseInline(trimmed.replace(/^##\s+/, ''))}
                   </h2>
               );
           } else if (trimmed.startsWith('# ')) {
                renderedElements.push(
                   <h1 key={i} className="text-lg font-bold text-white mt-6 mb-4 border-b border-slate-700 pb-2">
-                      {parseBold(trimmed.replace(/^#\s+/, ''))}
+                      {parseInline(trimmed.replace(/^#\s+/, ''))}
                   </h1>
               );
           }
@@ -107,7 +118,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
           renderedElements.push(
               <div key={i} className="flex gap-2 pl-1 mb-1 group items-start">
                   <span className="text-indigo-500 mt-1.5 flex-shrink-0 opacity-70 group-hover:opacity-100 transition-opacity text-[10px]">•</span>
-                  <span className="text-slate-300">{parseBold(trimmed.replace(/^[-*]\s+/, ''))}</span>
+                  <span className="text-slate-300">{parseInline(trimmed.replace(/^[-*]\s+/, ''))}</span>
               </div>
           );
           return;
@@ -118,7 +129,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
               renderedElements.push(
                   <div key={i} className="flex gap-2 pl-1 mb-1 group items-start">
                       <span className="text-emerald-500 font-mono text-xs mt-0.5 flex-shrink-0 opacity-70 group-hover:opacity-100 transition-opacity">{match[1]}</span>
-                      <span className="text-slate-300">{parseBold(match[2])}</span>
+                      <span className="text-slate-300">{parseInline(match[2])}</span>
                   </div>
               );
           }
@@ -130,7 +141,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
           flushParagraph();
           renderedElements.push(
               <div key={i} className="pl-4 border-l-2 border-slate-700 text-slate-400 italic my-3 py-1 bg-slate-900/30 rounded-r">
-                  {parseBold(trimmed.replace(/^>\s+/, ''))}
+                  {parseInline(trimmed.replace(/^>\s+/, ''))}
               </div>
           );
           return;

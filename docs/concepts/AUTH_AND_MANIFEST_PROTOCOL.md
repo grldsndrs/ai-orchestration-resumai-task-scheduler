@@ -47,7 +47,7 @@ To protect local development from DNS-hijacking and public network snooping (e.g
 
 **The Paradox (The `<Resource>` Exception):**
 Azure AD Developer restrictions for Add-ins enforce that the Application Registration URI must utilize the exact string format: `api://localhost:<port>/...`. 
-Because Office Sandbox security relies on **literal string formatting checks**, the Add-In `<SourceLocation>`, `<AppDomain>`, and `<Resource>` strings in `manifest.xml` **MUST** declare `https://localhost:3000` to successfully validate against the Azure AD manifest.
+Because Office Sandbox security relies on **literal string formatting checks**, the Add-In `<SourceLocation>`, `<AppDomain>`, and `<Resource>` strings in `manifest.xml` **MUST** declare `https://REDACTED_LOCAL_URL` to successfully validate against the Azure AD manifest.
 * Globally replacing `localhost` with `127.0.0.1` inside `manifest.xml` breaks the Office validation engine. The Sandbox assumes the Add-in living at `127` is illegally attempting to spoof the SSO permissions of the app registered at `localhost`, throwing `InvalidResourceUrl (13004)`.
 
 ---
@@ -59,14 +59,14 @@ Within the codebase, you will notice discrepancies in how origins are handled be
 ### StackExchange (The Mutation Necessity - `KnowledgeIngestion.tsx`)
 ```typescript
 const origin = window.location.origin.replace('localhost', '127.0.0.1'); 
-// Yields: https://127.0.0.1:3000
+// Yields: https://REDACTED_LOCAL_URL
 ```
 Stack Apps OAuth enforces strict, exact-string `redirect_uri` matching and limits the number of origins a developer can register per app. To align precisely with the Node server's Loopback Shield binding (`127.0.0.1`), the frontend forcibly mutates the active `window.location.origin` string from `localhost` to `127.0.0.1` before sending the redirect parameter.
 
 ### MSAL / Microsoft Entra ID (The Literal Enforcement)
 Applying that same mutation to the MSAL fallback dialog URL causes a catastrophic failure (`Error 12004`).
 * Entra ID easily supports multiple valid redirect URLs, removing the need for a forced exact origin limit.
-* `Office.context.ui.displayDialogAsync()` strictly requires its `startAddress` to identically string-match the origin of the Add-in frame requesting it (`https://localhost:3000`). If mutated to `127.0.0.1`, the Office Sandbox recognizes it as an untrusted domain departure, slams out of the workflow, and validates against `<AppDomains>` (where missing keys or complex redirects cause immediate aborts).
+* `Office.context.ui.displayDialogAsync()` strictly requires its `startAddress` to identically string-match the origin of the Add-in frame requesting it (`https://REDACTED_LOCAL_URL`). If mutated to `127.0.0.1`, the Office Sandbox recognizes it as an untrusted domain departure, slams out of the workflow, and validates against `<AppDomains>` (where missing keys or complex redirects cause immediate aborts).
 
 **Conclusion:** MSAL URLs must inherently trust and pass through `window.location.origin` identically as registered in the manifest `<SourceLocation>`.
 

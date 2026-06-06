@@ -254,7 +254,7 @@ export default function SurveyWorkspace() {
     };
 
     return (
-        <div className="flex h-screen bg-slate-950 text-slate-200 overflow-hidden">
+        <div className="flex h-full w-full bg-slate-950 text-slate-200 overflow-hidden">
             {/* Left Sidebar - Task List */}
             <div 
                 style={{ width: isLeftCollapsed ? 48 : leftWidth }}
@@ -583,7 +583,7 @@ export default function SurveyWorkspace() {
                 <div className="flex-1 min-h-0 relative">
                     <ChatPanel 
                         results={[]} 
-                        refineryContext={activeTask?.analysis || null} 
+                        refineryContext={`SURVEY WORKSPACE SESSION URLs:\n${session.tasks.map(t => `- [${t.type}] ${t.url} (Status: ${t.status})`).join('\n')}\n\nACTIVE TASK ANALYSIS:\n${activeTask?.analysis || 'None'}`} 
                         simulationLogs={[]} 
                         activeView="survey-workspace" 
                         sdkKnowledge={{ lastUpdated: '', analysis: '', snippet: '' }} 

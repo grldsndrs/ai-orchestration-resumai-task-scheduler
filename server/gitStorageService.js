@@ -49,6 +49,7 @@ function runGitCmd(cmd, options = {}) {
     const opts = {
         cwd: REPO_DIR,
         stdio: 'inherit', // Mandatory verbosity protocol
+        maxBuffer: 50 * 1024 * 1024, // 50MB
         ...options
     };
     try {
@@ -57,7 +58,11 @@ function runGitCmd(cmd, options = {}) {
         if (opts.captureOutput) {
             opts.stdio = ['pipe', 'pipe', 'inherit'];
             const output = execSync(`git ${cmd}`, opts).toString().trim();
-            console.log(`[GitStorage] Output:\n${output}`);
+            // Reign in raw data dumps: truncate logs exceeding 500 chars while keeping full execution paths visible
+            const logOutput = output.length > 500 
+                ? output.substring(0, 500) + `\n... [Logging Truncated: +${output.length - 500} additional bytes of data payload]`
+                : output;
+            console.log(`[GitStorage] Output:\n${logOutput}`);
             return output;
         } else {
             execSync(`git ${cmd}`, opts);
@@ -68,8 +73,9 @@ function runGitCmd(cmd, options = {}) {
             console.error(`[GitStorage] Git command failed: git ${cmd}`);
             if (error.stdout) console.error(error.stdout.toString());
             if (error.stderr) console.error(error.stderr.toString());
+            throw error;
         }
-        throw error;
+        return '';
     }
 }
 
@@ -404,10 +410,22 @@ export function getBranchCommits(branchName) {
     }
 }
 
+// Get file content buffered from a specific branch
+export function getFileBuffer(branchName, filename) {
+    try {
+        if (!gitAvailable) return null;
+        console.log(`[GitStorage] Executing: git show "${branchName}:${filename}" (Buffer)`);
+        const output = execSync(`git show "${branchName}:${filename}"`, { cwd: REPO_DIR });
+        return output; // returns Buffer
+    } catch (e) {
+        return null;
+    }
+}
+
 // Get file content from a specific branch
 export function getFileContent(branchName, filename) {
     try {
-        const output = runGitCmd(`show ${branchName}:"${filename}"`, { captureOutput: true, allowNonZeroExit: true });
+        const output = runGitCmd(`show "${branchName}:${filename}"`, { captureOutput: true, allowNonZeroExit: true });
         return output;
     } catch (e) {
         return null;
@@ -424,10 +442,9 @@ export function listComponents(branchName) {
         const entries = output.split('\0');
         for (const entry of entries) {
             if (!entry) continue;
-            // Format: <mode> <type> <object> <file>
-            const parts = entry.split(/\s+/);
-            if (parts.length >= 4) {
-                const filename = parts.slice(3).join(' ');
+            // Format: <mode> SP <type> SP <object> TAB <file>
+            const [meta, filename] = entry.split('\t');
+            if (meta && filename) {
                 if (filename.endsWith('.json')) {
                     const content = getFileContent(branchName, filename);
                     if (content) {
@@ -458,9 +475,8 @@ export function getUnprocessedComponents(branchName, existingIdsSet, limit = 5) 
         const entries = output.split('\0');
         for (const entry of entries) {
             if (!entry) continue;
-            const parts = entry.split(/\s+/);
-            if (parts.length >= 4) {
-                const filename = parts.slice(3).join(' ');
+            const [meta, filename] = entry.split('\t');
+            if (meta && filename) {
                 if (filename.endsWith('.json')) {
                     const id = filename.replace('.json', '');
                     if (!existingIdsSet.has(id)) {
@@ -485,6 +501,150 @@ export function getUnprocessedComponents(branchName, existingIdsSet, limit = 5) 
     }
 }
 
+// Fetch a file or document chunks across lineage branches
+export function fetchGitFile(filename) {
+    if (!gitAvailable) return null;
+    
+    // Sanitize filename to prevent AI hallucinatory branch namespace prefixing (e.g. "lineage/expertise:file.json")
+    const cleanName = filename.includes(':') ? filename.split(':').pop() : filename;
+    const searchLower = cleanName.toLowerCase();
+    
+    try {
+        const branchesOut = runGitCmd('branch --list "lineage/*" --format="%(refname:short)"', { captureOutput: true, allowNonZeroExit: true });
+        if (!branchesOut) return null;
+
+        const branches = branchesOut.split('\n').map(b => b.trim()).filter(b => b);
+        if (branches.length === 0) return null;
+
+        let fileChunks = [];
+        let foundBranch = null;
+        let directContent = null;
+
+        // --- STEP 1: FAST PATH - FILENAME-BASED SEARCH ---
+        // Look for any file whose filename matches cleanName case-insensitively
+        for (const branch of branches) {
+            const filesOut = runGitCmd(`ls-tree -r --name-only ${branch}`, { captureOutput: true, allowNonZeroExit: true });
+            if (!filesOut) continue;
+            
+            const files = filesOut.split('\n').map(f => f.trim()).filter(f => f);
+            
+            for (const file of files) {
+                if (file === '.git' || file === '.gitignore') continue;
+                
+                const fileLower = file.toLowerCase();
+                // Check if the filename itself contains or equals our cleanName
+                if (fileLower.includes(searchLower)) {
+                    if (file.endsWith('.json')) {
+                        try {
+                            const content = runGitCmd(`show ${branch}:"${file}"`, { captureOutput: true, allowNonZeroExit: true });
+                            if (content) {
+                                const parsed = JSON.parse(content);
+                                // If it is a chunk component
+                                if (parsed.metadata && (
+                                    parsed.metadata.filename?.toLowerCase().includes(searchLower) || 
+                                    parsed.metadata.path?.toLowerCase().includes(searchLower) ||
+                                    parsed.metadata.title?.toLowerCase().includes(searchLower)
+                                )) {
+                                    fileChunks.push(parsed);
+                                    foundBranch = branch;
+                                } else {
+                                    // If no specific metadata, but the file matches the ID/filename, treat as matched chunk
+                                    fileChunks.push(parsed);
+                                    foundBranch = branch;
+                                }
+                            }
+                        } catch (e) {
+                            console.warn(`[GitStorage] Failed to parse JSON file match ${file} on ${branch}`);
+                        }
+                    } else {
+                        // Directly match non-json files (text, docs, source code, pdf etc.)
+                        try {
+                            const content = runGitCmd(`show ${branch}:"${file}"`, { captureOutput: true, allowNonZeroExit: true });
+                            if (content) {
+                                directContent = content;
+                                foundBranch = branch;
+                                break;
+                            }
+                        } catch (e) {
+                            console.warn(`[GitStorage] Failed to show direct match ${file} on ${branch}`);
+                        }
+                    }
+                }
+            }
+            if (directContent || fileChunks.length > 0) break;
+        }
+
+        // --- STEP 2: SLOW PATH FALLBACK - GIT GREP ---
+        // Only run git grep inside file content if filename-based fast path yielded absolutely nothing
+        if (fileChunks.length === 0 && !directContent) {
+            console.log(`[GitStorage] Fast-path filename search missed. Falling back to content search via grep for "${cleanName}"...`);
+            const grepCmd = `grep -l -i "${cleanName.replace(/"/g, '\\"')}" ${branches.join(' ')}`;
+            const grepOut = runGitCmd(grepCmd, { captureOutput: true, allowNonZeroExit: true });
+            
+            if (grepOut) {
+                const lines = grepOut.split('\n').map(l => l.trim()).filter(l => l);
+                for (const line of lines) {
+                    const parts = line.split(':');
+                    if (parts.length >= 2) {
+                        const branch = parts[0];
+                        const file = parts.slice(1).join(':');
+                        
+                        if (file === '.git' || file === '.gitignore') continue;
+                        
+                        if (file.endsWith('.json')) {
+                            try {
+                                const content = runGitCmd(`show ${branch}:"${file}"`, { captureOutput: true, allowNonZeroExit: true });
+                                if (content) {
+                                    const parsed = JSON.parse(content);
+                                    if (parsed.metadata && (
+                                        parsed.metadata.filename === cleanName || 
+                                        parsed.metadata.path === cleanName || 
+                                        (parsed.metadata.path && parsed.metadata.path.endsWith(cleanName)) ||
+                                        (parsed.metadata.title && parsed.metadata.title.includes(cleanName))
+                                    )) {
+                                        fileChunks.push(parsed);
+                                        foundBranch = branch;
+                                    }
+                                }
+                            } catch (e) {}
+                        } else if (file === cleanName || file.toLowerCase().includes(searchLower)) {
+                            try {
+                                directContent = runGitCmd(`show ${branch}:"${file}"`, { captureOutput: true, allowNonZeroExit: true });
+                                foundBranch = branch;
+                            } catch (e) {}
+                        }
+                    }
+                }
+            }
+        }
+        
+        if (fileChunks.length > 0) {
+            fileChunks.sort((a, b) => {
+                const idxA = a.metadata?.chunkIndex || 0;
+                const idxB = b.metadata?.chunkIndex || 0;
+                return idxA - idxB;
+            });
+            const contentToProcess = fileChunks.map(c => c.text || JSON.stringify(c.data || c)).join('\n\n');
+            return {
+                filename: cleanName,
+                branch: foundBranch,
+                content: contentToProcess
+            };
+        } else if (directContent) {
+            return {
+                filename: cleanName,
+                branch: foundBranch,
+                content: directContent
+            };
+        }
+        
+        return null;
+    } catch (e) {
+        console.error(`[GitStorage] fetchGitFile error: ${e.message}`);
+        return null;
+    }
+}
+
 // Initialize on load
 initRepo();
 
@@ -498,5 +658,6 @@ export default {
     getBranchHead,
     getBranchCommits,
     listComponents,
-    getUnprocessedComponents
+    getUnprocessedComponents,
+    fetchGitFile
 };

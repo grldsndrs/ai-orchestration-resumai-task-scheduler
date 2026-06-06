@@ -8,6 +8,10 @@ import { GoogleGenAI } from '@google/genai';
 import { getModelName, getEmbeddingModelName } from './modelRegistry.js';
 import db from './db.js';
 import { GraphUtility } from './graphUtility.js';
+import { 
+    SYSTEM_INSTRUCTION_QUOTA_ARCHITECT, 
+    buildSupervisorSystemInstruction 
+} from './prompts.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,7 +31,7 @@ const DEFAULT_CONSTRAINTS = {
     C: { min: 10, max: 50, start: 10, daily: 1500, tpm: 128000 },    // GPT-4o (GitHub Models - 128k Context)
     D: { min: 15, max: 30, start: 15, daily: 1500, tpm: 128000 },    // Gemini 2.5 Flash-Lite (128k Context)
     E: { min: 5, max: 15, start: 10, daily: 1500, tpm: 1000000 },    // Gemini Live/Chat
-    M: { min: 10, max: 30, start: 10, daily: 500, tpm: 999999999 },  // Manual Delegation (Human Bottleneck cap - infinite tokens)
+    M: { min: 50, max: 500, start: 100, daily: 5000, tpm: 999999999 },  // Manual Delegation (Human Bottleneck cap - infinite tokens)
     THINKING_DAILY_LIMIT: 15, // Hard cap for "Thinking Mode" on Pro
     THINKING_INTERVAL: 90 * 60 * 1000 // 1.5 Hours in MS (Appointment Spacing)
 };
@@ -280,13 +284,7 @@ async function optimizeQuotas(forceAudit = false) {
         let tools = undefined;
 
         if (jobType === 'QUOTA_ARCHITECT') {
-            systemInstruction = `You are an AI Ops Systems Architect managing LLM quotas.
-Analyze the current system state, token usage, and rate limits. 
-Your MANDATORY priority is maintaining FREE STATUS across all routes. 
-Wise Choice Strategy: Limit Pro usage, shunt heavy traffic to Lite.
-Identify anomalies and write advanced "Shift Notes" describing your strategy.
-You MUST call 'fileClerkReport' to file these Shift Notes for the Lite Supervisor.
-Only output a strict valid JSON object mapping RouteId ('A', 'B', 'C', 'D', 'E') to its new optimal integer 'adaptiveLimits' value. AND include 'activePhase'. Do NOT wrap it in markdown. Do not include text other than the JSON object.`;
+            systemInstruction = SYSTEM_INSTRUCTION_QUOTA_ARCHITECT;
 
             tools = [{
                 functionDeclarations: [
@@ -315,15 +313,7 @@ Only output a strict valid JSON object mapping RouteId ('A', 'B', 'C', 'D', 'E')
                 } catch(e) {}
             }
             
-            systemInstruction = `You are the AI Ops Tactical Supervisor (Lite tier).
-The system is under heavy cognitive load (Deep Thinking Mode). Do NOT write reports. Execute fast.
-Apply strict, rapid quota math based on the Architect's Shift Notes below:
-
---- SHIFT NOTES ---
-${shiftNotes}
--------------------
-
-Only output a strict valid JSON object mapping RouteId ('A', 'B', 'C', 'D', 'E') to its new optimal integer 'adaptiveLimits' value, AND include 'activePhase'. Do NOT wrap it in markdown. Do NOT use markdown code blocks.`;
+            systemInstruction = buildSupervisorSystemInstruction(shiftNotes);
             // Strip tools for maximum speed and constraint.
             tools = undefined;
         }
@@ -597,7 +587,7 @@ export function dispatch(envelope) {
     
     if (type === 'CHAT' || type === 'SURVEY') {
         affinity = ['E', 'B', 'C', 'D', 'A', 'M'];
-    } else if (type === 'CODE' || type === 'RESURRECT_PROJECT' || type === 'TRIAGE' || type === 'C') {
+    } else if (type === 'CODE' || type === 'RESURRECT_PROJECT' || type === 'TRIAGE' || type === 'C' || type === 'MARKET_FORENSICS') {
         affinity = ['C', 'A', 'B', 'D', 'M']; // High-fidelity routes
     } else if (type === 'EMBEDDING') {
         affinity = ['B', 'A']; 
@@ -615,6 +605,10 @@ export function dispatch(envelope) {
         affinity = ['C']; // Strictly GPT. Only true 4th dimensional orchestrator.
     } else if (type === 'QUOTA_SUPERVISOR') {
         affinity = ['D', 'M']; // Lite (Supervisor) or M (User Fallback). Not Flash, which is 3D space.
+    } else if (type === 'SUMMARIZE_CONTEXT') {
+        affinity = ['D']; // Exclusive to Lite Models
+    } else if (type === 'CONNECT_DOTS') {
+        affinity = ['B', 'D']; // Connect dots can use Flash or Lite
     } else {
         affinity = ['B', 'D', 'C', 'A', 'M']; 
     }
@@ -763,6 +757,35 @@ export function reportOutcome(route, success, errorDetails = null) {
         console.error(`[Dispatcher] 📉 Instability on Route ${route}. Breaker tripped for ${Math.round(cooldownMs/1000)}s.`);
     }
     saveState();
+}
+
+export function requestPollWindow() {
+    // Distributor-Leased Polling (Step 2.2)
+    // Gate requests based on dynamic 429-backoff delays and quota health
+    const now = Date.now();
+    
+    // 1. Check dynamic 429-backoff delays across primary routes
+    for (const route of ['A', 'B', 'C']) {
+        if (STATE.cooldownUntil[route] && now < STATE.cooldownUntil[route]) {
+            console.log(`[Distributor] Poll window denied. Route ${route} is in cooldown for ${Math.round((STATE.cooldownUntil[route]-now)/1000)}s.`);
+            return false;
+        }
+    }
+    
+    // 2. Check global free-tier quota health (prevent loop thrashing if we are near limits)
+    let quotaHealth = true;
+    for (const route of ['A', 'B', 'C']) {
+        if (STATE.constraints[route]) {
+             if (STATE.rpd[route] >= STATE.constraints[route].daily * 0.95) {
+                 quotaHealth = false;
+                 console.log(`[Distributor] Poll window denied. Route ${route} daily quota is near exhaustion (>95%).`);
+             }
+        }
+    }
+    
+    if (!quotaHealth) return false;
+    
+    return true; // Window leased
 }
 
 export function getSnapshot() {

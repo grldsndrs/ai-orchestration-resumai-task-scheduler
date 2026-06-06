@@ -8,7 +8,7 @@
 
 **Protocol:**
 1.  **ALWAYS** check the system/user environment variable `ENV_PATH` first.
-2.  The value of `ENV_PATH` points to the absolute path of the `.env` file (e.g., `C:\Users\grlds\.msa-control-plane\.env`).
+2.  The value of `ENV_PATH` points to the absolute path of the `.env` file (e.g., `C:\Users\redacted\.msa-control-plane\.env`).
 3.  Scripts (like `nexus-boot.ps1`) **MUST** prioritize loading from `$env:ENV_PATH` before falling back to local paths.
 4.  **NEVER** assume `.env` is in the project root without checking `ENV_PATH`.
 

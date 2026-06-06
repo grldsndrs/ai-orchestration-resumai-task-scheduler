@@ -24,36 +24,36 @@ Constraint: STRICT CANONICAL BUS. 96 Slots. No Overlaps.`;
 // === AGENT IDENTITY CONFIGURATION ===
 // Change these constants to rename your AI Personas across the entire system.
 export const AGENT_ALIASES_CONFIG = {
-    PRIMARY:    'redacted-user@example.com',        // The Human User
-    STRATEGIST: 'redacted.strategist@example.com', // Route A (Gemini Pro) - Deep Reasoning
-    ANALYST:    'redacted.analyst@example.com',    // Route B (Gemini Flash) - High Volume/Speed
-    ARCHITECT:  'redacted.architect@example.com',  // Route C (GitHub Models) - Code/Technical
-    CLERK:      'redacted.clerk@example.com'       // Route D (Local) - Admin/File Sys
+    PRIMARY:    'redacted@example.com',        // The Human User
+    STRATEGIST: 'strategist@internal-host.example.com', // Route A (Gemini Pro) - Deep Reasoning
+    ANALYST:    'analyst@internal-host.example.com',    // Route B (Gemini Flash) - High Volume/Speed
+    ARCHITECT:  'architect@internal-host.example.com',  // Route C (GitHub Models) - Code/Technical
+    CLERK:      'clerk@internal-host.example.com'       // Route D (Local) - Admin/File Sys
 };
 
 // FULL PERSONA OBJECTS
 export const AGENT_ALIASES = {
     STRATEGIST: {
         role: 'STRATEGIST',
-        alias: 'redacted.strategist@example.com',
+        alias: 'strategist@internal-host.example.com',
         route: 'ROUTE_A',
         name: 'The Strategist'
     },
     ANALYST: {
         role: 'ANALYST',
-        alias: 'redacted.analyst@example.com',
+        alias: 'analyst@internal-host.example.com',
         route: 'ROUTE_B',
         name: 'The Analyst'
     },
     ARCHITECT: {
         role: 'ARCHITECT',
-        alias: 'redacted.architect@example.com',
+        alias: 'architect@internal-host.example.com',
         route: 'ROUTE_C',
         name: 'The Architect'
     },
     CLERK: {
         role: 'CLERK',
-        alias: 'redacted.clerk@example.com',
+        alias: 'clerk@internal-host.example.com',
         route: 'ROUTE_D',
         name: 'The Clerk'
     }

@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 // EXPLICIT IMPORT: We bypass the root App.tsx proxy and target the source directly.
 import App from './src/App'; 
 import StandbyScreen from './src/components/StandbyScreen';
+import { JobFlowProvider } from './src/contexts/JobFlowContext';
 
 // --- ERROR BOUNDARY COMPONENT ---
 // This component catches JavaScript errors anywhere in the child component tree,
@@ -109,7 +110,9 @@ const performDomTakeover = () => {
         <React.StrictMode>
             <ErrorBoundary>
                 <MemoryRouter>
-                    <App />
+                    <JobFlowProvider>
+                        <App />
+                    </JobFlowProvider>
                 </MemoryRouter>
             </ErrorBoundary>
         </React.StrictMode>

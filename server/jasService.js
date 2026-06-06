@@ -1,70 +1,34 @@
 import { Type } from '@google/genai';
 import { marked } from 'marked';
+marked.use({ breaks: true, gfm: true });
 import { executeAiRequest } from './aiExecutor.js';
+import { VectorQueryService } from './vectorQueryService.js';
+import { buildJasForensicsPrompt, JAS_FORENSICS_SCHEMA, buildJasStrategyPrompt, JAS_STRATEGY_SCHEMA, JAS_SYSTEM_PROMPT } from './prompts.js';
 
 export class JASService {
     static async runForensics(jdText) {
         console.log(`[JAS] Running forensics on content. Text length: ${jdText?.length}`);
         
-        const prompt = `
-      ROLE: Expert Technical Recruiter, Market Analyst, and Form Specialist.
-      TASK: Perform a deep forensic analysis of the provided content (Job Description, Survey Page, or Application Form).
-      
-      REQUIREMENTS:
-      1. Identify the purpose of the content (e.g., Role Description, Profile Setup, Assessment Questions).
-      2. If it's a Job Description: Identify if this is a "ghost job", extract sentiment, keywords, and company profile.
-      3. If it's a Survey/Form: Extract key questions, instructions, or fields that the user needs to address.
-      4. Provide a critical, unvarnished critique of the content's viability and potential red flags.
-      5. Generate a "Copilot Brief" designed to help the user use Outlook's "Draft with Copilot" feature.
-      6. Generate a "Survey Assistant Prompt" (inside copilotBrief) that can be used by an AI to help the user fill out this specific page based on their background.
-      7. Output strictly in JSON format.
-      8. STRICT GROUNDING: Any suggested drafts, prompts, or briefs must draw EXCLUSIVELY from the user's documented skill set and pre-skill evidence (eRAG). Do not include hallucinated experience. The user must be able to understand and explain all references on the spot based on fundamental concepts they have personally mapped.
-      
-      CONTENT:
-      ${jdText?.substring(0, 10000)}
-      `;
+        // Phase 3: Task 3.1 - Grounding via Multi-Source RAG
+        let ragContextString = "No RAG context available.";
+        try {
+            const ragContext = await VectorQueryService.queryUnifiedRAG(jdText, ['eRAG', 'ADO', 'StackExchange']);
+            ragContextString = JSON.stringify(ragContext);
+            console.log(`[JAS] RAG Grounding context successfully fetched and appended.`);
+        } catch (ragErr) {
+            console.warn(`[JAS] RAG Grounding failed, proceeding with JD text only:`, ragErr.message);
+        }
+
+        const prompt = buildJasForensicsPrompt(jdText, ragContextString);
 
         const envelope = {
             id: `jas_forensics_${Date.now()}`,
             type: 'QUICK_ANALYSIS',
             payload: { highFidelity: prompt },
             config: {
-                systemInstruction: "You are an expert technical recruiter and market analyst. Provide a comprehensive but concise analysis.",
+                systemInstruction: JAS_SYSTEM_PROMPT,
                 responseMimeType: 'application/json',
-                responseSchema: {
-                    type: Type.OBJECT,
-                    properties: {
-                        jobTitle: { type: Type.STRING },
-                        company: { type: Type.STRING },
-                        ghostAnalysis: { type: Type.OBJECT, properties: { score: { type: Type.NUMBER }, isGhost: { type: Type.BOOLEAN }, redFlags: { type: Type.ARRAY, items: { type: Type.STRING } }, verdict: { type: Type.STRING }, confidenceScore: { type: Type.NUMBER } } },
-                        sentimentAnalysis: { type: Type.OBJECT, properties: { local: { type: Type.OBJECT, properties: { tone: { type: Type.STRING }, keywords: { type: Type.ARRAY, items: { type: Type.STRING } } } }, community: { type: Type.OBJECT, properties: { signals: { type: Type.ARRAY, items: { type: Type.STRING } }, sources: { type: Type.ARRAY, items: { type: Type.STRING } }, sentiment: { type: Type.STRING } } }, subtext: { type: Type.STRING } } },
-                        keywords: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: { term: { type: Type.STRING }, count: { type: Type.NUMBER }, category: { type: Type.STRING } } } },
-                        companyProfile: { type: Type.OBJECT, properties: { mission: { type: Type.STRING }, salary: { type: Type.OBJECT, properties: { junior: { type: Type.NUMBER }, mid: { type: Type.NUMBER }, senior: { type: Type.NUMBER } } } } },
-                        critique: { type: Type.STRING },
-                        viabilityScore: { type: Type.NUMBER },
-                        painPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        competitors: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        links: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        copilotBrief: { 
-                            type: Type.OBJECT, 
-                            properties: { 
-                                prompt: { type: Type.STRING }, 
-                                keyFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-                                surveyAssistantPrompt: { type: Type.STRING },
-                                suggestedDrafts: { 
-                                    type: Type.ARRAY, 
-                                    items: { 
-                                        type: Type.OBJECT, 
-                                        properties: { 
-                                            title: { type: Type.STRING }, 
-                                            description: { type: Type.STRING } 
-                                        } 
-                                    } 
-                                } 
-                            } 
-                        }
-                    }
-                }
+                responseSchema: JAS_FORENSICS_SCHEMA
             }
         };
         
@@ -99,16 +63,44 @@ export class JASService {
         if (typeof forensics === 'string') return forensics;
         
         let md = `## Market Forensics Analysis\n\n`;
+        md += `**Role:** ${forensics.jobTitle || 'N/A'}\n`;
+        md += `**Company:** ${forensics.company || 'N/A'}\n`;
         md += `**Viability Score:** ${forensics.viabilityScore || 'N/A'}%\n\n`;
         
         if (forensics.ghostAnalysis) {
             md += `### Ghost Job Analysis\n`;
-            md += `- **Verdict:** ${forensics.ghostAnalysis.verdict}\n`;
+            md += `- **Verdict:** ${forensics.ghostAnalysis.verdict || 'N/A'}\n`;
             md += `- **Is Ghost:** ${forensics.ghostAnalysis.isGhost ? 'Yes' : 'No'}\n`;
             if (forensics.ghostAnalysis.redFlags && forensics.ghostAnalysis.redFlags.length > 0) {
                 md += `- **Red Flags:**\n`;
                 forensics.ghostAnalysis.redFlags.forEach(flag => md += `  - ${flag}\n`);
             }
+            md += `\n`;
+        }
+
+        if (forensics.companyProfile) {
+            md += `### Company Profile\n`;
+            if (forensics.companyProfile.mission) md += `**Mission:** ${forensics.companyProfile.mission}\n\n`;
+            if (forensics.companyProfile.salary) {
+                md += `**Estimated Salary Range (Market):**\n`;
+                md += `- Junior: $${(forensics.companyProfile.salary.junior || 0).toLocaleString()}\n`;
+                md += `- Mid-Level: $${(forensics.companyProfile.salary.mid || 0).toLocaleString()}\n`;
+                md += `- Senior: $${(forensics.companyProfile.salary.senior || 0).toLocaleString()}\n\n`;
+            }
+        }
+
+        if (forensics.sentimentAnalysis) {
+            md += `### Market Sentiment\n`;
+            if (forensics.sentimentAnalysis.local) {
+                md += `**Tone (Internal):** ${forensics.sentimentAnalysis.local.tone || 'N/A'}\n`;
+            }
+            if (forensics.sentimentAnalysis.community) {
+                md += `**Community Signal:** ${forensics.sentimentAnalysis.community.sentiment || 'N/A'}\n`;
+                if (forensics.sentimentAnalysis.community.signals && forensics.sentimentAnalysis.community.signals.length > 0) {
+                    md += `- **Signals:** ${forensics.sentimentAnalysis.community.signals.join(', ')}\n`;
+                }
+            }
+            if (forensics.sentimentAnalysis.subtext) md += `**Subtext:** ${forensics.sentimentAnalysis.subtext}\n`;
             md += `\n`;
         }
         
@@ -127,6 +119,12 @@ export class JASService {
             forensics.keywords.forEach(kw => md += `- ${kw.term} (${kw.category})\n`);
             md += `\n`;
         }
+
+        if (forensics.competitors && forensics.competitors.length > 0) {
+            md += `### Main Competitors\n`;
+            forensics.competitors.forEach(comp => md += `- ${comp}\n`);
+            md += `\n`;
+        }
         
         return md;
     }
@@ -136,7 +134,7 @@ export class JASService {
         
         let forensicsText = typeof forensics === 'string' ? forensics : JSON.stringify(forensics, null, 2);
         
-        const prompt = `Based on these forensics:\n${forensicsText}\n\nAnd this resume:\n${resume}\n\nREQUIREMENTS:\n1. Provide a spin strategy.\n2. Output strictly in JSON.\n3. STRICT GROUNDING: Any suggested strategy, "Copilot Brief", or examples must draw EXCLUSIVELY from the user's documented skill set and pre-skill evidence (eRAG). Do not reference concepts or frameworks outside of exactly what the user has provided. The user must be able to explain everything on the spot based on fundamental concepts they have mapped personally.`;
+        const prompt = buildJasStrategyPrompt(forensicsText, resume);
         
         const envelope = {
             id: `jas_debate_${Date.now()}`,
@@ -144,29 +142,7 @@ export class JASService {
             payload: { highFidelity: prompt },
             config: {
                 responseMimeType: 'application/json',
-                responseSchema: {
-                    type: Type.OBJECT,
-                    properties: {
-                        strategyText: { type: Type.STRING },
-                        copilotBrief: {
-                            type: Type.OBJECT,
-                            properties: {
-                                prompt: { type: Type.STRING },
-                                keyFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-                                suggestedDrafts: {
-                                    type: Type.ARRAY,
-                                    items: {
-                                        type: Type.OBJECT,
-                                        properties: {
-                                            title: { type: Type.STRING },
-                                            description: { type: Type.STRING }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                responseSchema: JAS_STRATEGY_SCHEMA
             }
         };
 

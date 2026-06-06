@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $Global:DeferredCommitMsg = $null
 
 # === CONFIGURATION ===
-if (-not $Global:inboxPath) { $Global:inboxPath = "C:\Users\grlds\Downloads\ai-studio" }
+if (-not $Global:inboxPath) { $Global:inboxPath = "C:\Users\redacted\Downloads\ai-studio" }
 if (-not $Global:syncRepoPath) { $Global:syncRepoPath = "C:\dev\ai-studio-sync" }
 
 # === ALLOWLIST (THE GATEKEEPER) ===

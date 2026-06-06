@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # === CONFIGURATION ===
-$Global:inboxPath       = "C:\Users\grlds\Downloads\ai-studio"
+$Global:inboxPath       = "C:\Users\redacted\Downloads\ai-studio"
 $Global:syncRepoPath    = "C:\dev\ai-studio-sync"
 $Global:mainRepoPath    = "C:\dev\resumay-task-outlook"
 $Global:debounceMs      = 2000

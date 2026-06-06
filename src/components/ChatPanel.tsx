@@ -6,6 +6,8 @@ import Distributor from '../services/Distributor';
 import { TestResult, ReconciliationEntry } from '../engine/types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { AGENT_ALIASES_CONFIG } from '../engine/constants';
+import { DataScienceDashboard } from './DataScienceDashboard';
+import { buildOperationsGovernorPrompt } from '../prompts';
 
 interface ChatPanelProps {
     results: TestResult[];
@@ -21,28 +23,78 @@ interface Message {
     text: string;
     timestamp: number;
     modelUsed?: string;
+    visualizations?: any[];
 }
 
 const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulationLogs, activeView, sdkKnowledge, storageKey = 'default_chat_history' }) => {
-    const [messages, setMessages] = useState<Message[]>(() => {
+    const [messages, setMessages] = useState<Message[]>([]);
+
+    const syncMessages = async (newMessages: Message[]) => {
         try {
-            const saved = localStorage.getItem(storageKey);
-            if (saved) {
-                return JSON.parse(saved);
-            }
+            await fetch('/api/context/session', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ messages: newMessages })
+            });
         } catch (e) {
-            console.error("Failed to load chat history", e);
+            console.error("Failed to sync chat history", e);
         }
-        return [];
-    });
+    };
 
     useEffect(() => {
-        try {
-            localStorage.setItem(storageKey, JSON.stringify(messages));
-        } catch (e) {
-            console.error("Failed to save chat history", e);
-        }
-    }, [messages, storageKey]);
+        const fetchSessionHistory = async () => {
+            try {
+                const res = await fetch('/api/context/session');
+                if (res.ok) {
+                    const data = await res.json();
+                    let backendMessages = (data.messages && Array.isArray(data.messages)) ? data.messages : [];
+                    
+                    // Attempt to restore/merge from localStorage
+                    try {
+                        const saved = localStorage.getItem(storageKey);
+                        if (saved) {
+                            const parsed = JSON.parse(saved);
+                            if (Array.isArray(parsed) && parsed.length > 0) {
+                                // Merge by timestamp to avoid duplicates
+                                const merged = [...parsed];
+                                const existingTimestamps = new Set(parsed.map(m => m.timestamp));
+                                for (const msg of backendMessages) {
+                                    if (!existingTimestamps.has(msg.timestamp)) {
+                                        merged.push(msg);
+                                    }
+                                }
+                                
+                                backendMessages = merged.sort((a, b) => a.timestamp - b.timestamp);
+                                
+                                // Push the merged history to backend and clear localStorage to avoid re-merging
+                                await fetch('/api/context/session', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ messages: backendMessages })
+                                });
+                                localStorage.removeItem(storageKey);
+                            }
+                        }
+                    } catch (e) {
+                         console.error("Local storage restore failed", e);
+                    }
+
+                    setMessages((prev) => {
+                        // Only update if length differs or it's empty
+                        if (prev.length !== backendMessages.length) {
+                            return backendMessages;
+                        }
+                        return prev;
+                    });
+                }
+            } catch (e) {
+                console.error("Failed to load chat history from session", e);
+            }
+        };
+        fetchSessionHistory();
+        const interval = setInterval(fetchSessionHistory, 2000);
+        return () => clearInterval(interval);
+    }, [storageKey]);
 
     const [input, setInput] = useState('');
     const [isProcessing, setIsProcessing] = useState(false);
@@ -59,8 +111,10 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulat
                 const res = await fetch('/api/context/current');
                 if (res.ok) {
                     const data = await res.json();
-                    if (data.context && data.context.itemId) {
+                    if (data.context) {
                         setActiveContext(data.context);
+                    } else {
+                        setActiveContext(null);
                     }
                 }
             } catch (e) {
@@ -126,84 +180,46 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulat
                 : "SDK KNOWLEDGE: Not loaded.";
 
             const contextSyncPrompt = activeContext 
-                ? `ACTIVE OUTLOOK CONTEXT:\n- Item ID: ${activeContext.itemId}\n- Subject: ${activeContext.subject}\n- Sender: ${activeContext.sender}\n`
+                ? `ACTIVE OUTLOOK CONTEXT:\n- Item ID: ${activeContext.itemId || 'Unsaved Draft'}\n- Subject: ${activeContext.subject || 'Unknown'}\n- Sender: ${activeContext.sender || 'Unknown'}\n- Body Snippet: ${activeContext.body ? activeContext.body : 'None'}\n- Attachments: ${activeContext.attachments && activeContext.attachments.length > 0 ? activeContext.attachments.map((a: any) => a.name).join(', ') : 'None'}\n`
                 : "ACTIVE OUTLOOK CONTEXT: None synced.";
 
             const surveyContextPrompt = (activeView === 'survey-workspace' && refineryContext)
                 ? `\n--- ACTIVE SURVEY PAGE ANALYSIS ---\n${refineryContext}\n`
                 : "";
 
-            const instruction = `You are the Nexus Orchestrator (Control Agent).
-            Your goal is to manage the flow of data between the user, the Outlook Calendar, and the Specialized Agent Personas.
-            
-            CURRENT VIEW: ${activeView.toUpperCase()}
-            ${contextSyncPrompt}
-            ${surveyContextPrompt}
-            
-            [AGENT ROSTER]:
-            1. THE STRATEGIST (Gemini Pro): ${AGENT_ALIASES_CONFIG.STRATEGIST}
-            2. THE ANALYST (Gemini Flash): ${AGENT_ALIASES_CONFIG.ANALYST}
-            3. THE ARCHITECT (GitHub Models): ${AGENT_ALIASES_CONFIG.ARCHITECT}
-            4. THE CLERK (Local): ${AGENT_ALIASES_CONFIG.CLERK}
-            
-            [PROTOCOL: EXECUTING SYSTEM PIPELINES]:
-            If the user explicitly asks you to run "Forensics", "Debate Strategy", or "Lazarus Evaluation", generate a JSON block formatted exactly like this:
-            \`\`\`json
-            {
-              "action": "EXECUTE_PIPELINE",
-              "pipeline": "LAZARUS"
-            }
-            \`\`\`
-            (Valid pipelines are "LAZARUS", "FORENSICS", or "STRATEGY").
-            The interface will intercept this and trigger the appropriate pipeline action natively.
+            const emailContextPrompt = (activeView === 'email-workspace' && refineryContext)
+                ? `\n--- ACTIVE EMAIL ANALYSIS ---\n${refineryContext}\n`
+                : "";
 
-            [PROTOCOL: OUTLOOK COPILOT HANDOFF & TASK DELEGATION]:
-            If the user asks you to forward a task list or delegate to a persona (like the Clerk, Analyst, Architect, or Strategist), you CAN create a task document directly in their respective Nexus folder.
-            
-            To delegate a task, output a JSON block formatted exactly like this:
-            \`\`\`json
-            {
-              "action": "DELEGATE_TASK",
-              "persona": "Clerk",
-              "subject": "Task Delegation",
-              "body": "Your task details here (can use HTML)..."
-            }
-            \`\`\`
-            The system will intercept this JSON block and automatically create a Living Document in the Nexus/[Persona] folder.
-            
-            [PRIME DIRECTIVES]:
-            ${systemDirectives || "No User Overrides Active."}
-
-            [ARCHITECTURAL AWARENESS & CAPABILITIES]:
-            Be aware of your environment: You operate on a platform equipped with a local vector database and automated Retrieval-Augmented Generation (RAG). 
-            When interacting with the user, understand that semantic searches over project files, resumes, source code, and historical logs are performed continuously and implicitly in the background. If relevant matches are found, the system injects them directly into your context window. 
-            You do not need to call explicit API tools or manually trigger searches. 
-            If asked about your memory, recall abilities, or access to databases, acknowledge that you operate in a system augmented with vector-backed semantic search and can see whatever knowledge it elects to inject.
-            
-            FORMATTING RULES:
-            - Use standard Markdown only.
-            - Keep responses concise and readable.
-
-            CONTEXT DATA:
-            - Test Failures: ${failures.length}
-            - Refinery Report: ${refineryContext ? 'Loaded' : 'None'}
-            - Simulation Status: ${safeSimulationLogs.length} logs. Last: ${latestSimAction}.
-            
-            ${refineryContext ? `--- REFINERY ANALYSIS ---\n${refineryContext}\n` : ''}
-            
-            ${sdkContextPrompt}
-            `;
+            const instruction = buildOperationsGovernorPrompt(
+                activeView,
+                contextSyncPrompt,
+                surveyContextPrompt,
+                emailContextPrompt,
+                systemDirectives,
+                failures.length,
+                refineryContext,
+                safeSimulationLogs.length,
+                latestSimAction,
+                sdkContextPrompt,
+                AGENT_ALIASES_CONFIG
+            );
             
             setSystemPrompt(instruction);
         };
         buildPrompt();
-    }, [results, refineryContext, simulationLogs, activeView, sdkKnowledge]);
+    }, [results, refineryContext, simulationLogs, activeView, sdkKnowledge, activeContext]);
 
     const handleSend = async () => {
         if (!input.trim() || isProcessing) return;
 
         const userMsg: Message = { role: 'user', text: input, timestamp: Date.now() };
-        setMessages(prev => [...prev, userMsg]);
+        let currentMessages: Message[] = [];
+        setMessages(prev => {
+            currentMessages = [...prev, userMsg];
+            return currentMessages;
+        });
+        syncMessages(currentMessages);
         setInput('');
         setIsProcessing(true);
 
@@ -267,10 +283,11 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulat
                 modelType,
                 envelope.payload,
                 envelope.config,
-                isCritical ? 'CRITICAL' : 'NORMAL'
+                'NORMAL'
             );
 
             let responseText = '';
+            let visualizationMatches: any[] = [];
             
             // Handle valid EXHAUSTED_DELEGATE routing from Distributor edge-case (though Distributor natively raises CustomEvent)
             if (decision.status === 'EXHAUSTED_DELEGATE' || (decision.result && decision.result.instruction === 'DELEGATE_TO_CLIENT')) {
@@ -308,6 +325,8 @@ ${fallbackPrompt}
                                 responseText += `\n\n*([SYSTEM] Routing to Pipeline: ${payload.pipeline})*`;
                             } else if (payload.action === 'DELEGATE_TASK') {
                                 delegateMatches.push(match);
+                            } else if (payload.action === 'DATA_SCIENCE_VISUALIZATION' && payload.visualization) {
+                                visualizationMatches.push(payload.visualization);
                             }
                         } catch (e) {
                             console.error("Failed to parse action JSON", e);
@@ -346,6 +365,14 @@ ${fallbackPrompt}
                             
                             try {
                                 const delegateData = JSON.parse(match[1]);
+
+                                if (visualizationMatches.length > 0) {
+                                    delegateData.body += '\n\n**Attached Artifacts (Auto-Generated):**\n';
+                                    for (const viz of visualizationMatches) {
+                                        delegateData.body += `\n\`\`\`json\n===NEXUS_VIZ_START===\n${JSON.stringify({ action: 'DATA_SCIENCE_VISUALIZATION', visualization: viz }, null, 2)}\n===NEXUS_VIZ_END===\n\`\`\``;
+                                    }
+                                }
+
                                 try {
                                     const res = await fetch('/api/tasks/delegate', {
                                         method: 'POST',
@@ -404,14 +431,25 @@ ${fallbackPrompt}
                 role: 'model', 
                 text: responseText, 
                 timestamp: Date.now(),
-                modelUsed: usePro ? 'Pro 3' : 'Flash 3'
+                modelUsed: usePro ? 'Pro 3' : 'Flash 3',
+                visualizations: visualizationMatches
             };
-            setMessages(prev => [...prev, modelMsg]);
+            let updatedMessages: Message[] = [];
+            setMessages(prev => {
+                updatedMessages = [...prev, modelMsg];
+                return updatedMessages;
+            });
+            syncMessages(updatedMessages);
 
         } catch (e: any) {
             console.error("Chat Error:", e);
             const errorMsg: Message = { role: 'model', text: `**System Error**: ${e.message || "Failed to connect to Neural Link."}`, timestamp: Date.now() };
-            setMessages(prev => [...prev, errorMsg]);
+            let updatedMessages: Message[] = [];
+            setMessages(prev => {
+                updatedMessages = [...prev, errorMsg];
+                return updatedMessages;
+            });
+            syncMessages(updatedMessages);
         } finally {
             setIsProcessing(false);
         }
@@ -419,6 +457,7 @@ ${fallbackPrompt}
 
     const handleClear = () => {
         setMessages([]);
+        syncMessages([]);
     };
     
     // Helper: Check if RAG has content
@@ -528,6 +567,23 @@ ${fallbackPrompt}
                             : 'bg-slate-900 border border-slate-800 text-slate-300 rounded-tl-none'
                         }`}>
                             <MarkdownRenderer content={msg.text} />
+                            {msg.visualizations && msg.visualizations.length > 0 && (
+                                <div className="mt-4 flex flex-col gap-4 w-[650px] max-w-[90vw]">
+                                    {msg.visualizations.map((viz, vIdx) => (
+                                        <DataScienceDashboard
+                                            key={vIdx}
+                                            title={viz.title}
+                                            description={viz.description}
+                                            chartType={viz.chartType}
+                                            data={viz.data}
+                                            xAxisKey={viz.xAxisKey}
+                                            dataKey={viz.dataKey}
+                                            annotations={viz.annotations}
+                                            series={viz.series}
+                                        />
+                                    ))}
+                                </div>
+                            )}
                             {msg.modelUsed && (
                                 <div className={`absolute -bottom-4 ${msg.role === 'user' ? 'right-0' : 'left-0'} text-[9px] font-mono font-bold uppercase opacity-0 group-hover:opacity-100 transition-opacity ${msg.modelUsed === 'Pro 3' ? 'text-indigo-400' : 'text-amber-500'}`}>
                                     {msg.modelUsed}

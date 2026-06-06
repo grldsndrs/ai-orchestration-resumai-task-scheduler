@@ -395,7 +395,7 @@ export default class Distributor {
         
         console.log(`[Distributor] Flushing Post-Process Buffer: ${buffer.expertiseNodes.length} skills, ${buffer.vectorItems.length} vectors`);
 
-        const promises = [];
+        const promises: Promise<Response>[] = [];
 
         if (buffer.expertiseNodes.length > 0) {
             promises.push(fetch('/api/expertise/batch_append', {
@@ -509,6 +509,7 @@ export default class Distributor {
                                 description: skillNode.description,
                                 evidenceSnippet: skillNode.evidenceSnippet,
                                 rawText: postProcess.rawText,
+                                sourceType: postProcess.sourceType,
                                 ...(postProcess.chunkMetadata || {})
                             }
                         }

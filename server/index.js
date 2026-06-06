@@ -28,18 +28,35 @@ import { getModelName } from './modelRegistry.js';
 import { executeAiRequest } from './aiExecutor.js';
 import { htmlToText } from 'html-to-text';
 import he from 'he';
+import { 
+    PERSONA_PROMPTS, 
+    buildTechnicalPlanningPrompt, 
+    buildPrintShallowSystemPrompt, 
+    buildDecomposeTaskPrompt 
+} from './prompts.js';
 import multer from 'multer';
-import 'pdf-parse/worker'; // MUST precede main import
 import { PDFParse } from 'pdf-parse';
 import mammoth from 'mammoth';
 import AdmZip from 'adm-zip';
 import { marked } from 'marked';
+marked.use({ breaks: true, gfm: true });
 import { parseStringPromise } from 'xml2js';
 import { AdoService } from './adoService.js';
 import { SetupService } from './setupService.js';
 import workerService from './workerService.js';
+import schedulerDaemon from './schedulerDaemon.js';
+import { ObserverDaemon } from './observerDaemon.js';
 import * as gitStorageService from './gitStorageService.js';
 import { appendExpertise } from './expertiseService.js';
+import { 
+    buildSkillMentorPrompt, 
+    buildSocraticMentorPrompt, 
+    buildTechnicalInterviewerPrompt, 
+    TECHNICAL_INTERVIWER_SCHEMA,
+    buildTechnicalEditorPrompt,
+    TECHNICAL_EDITOR_SCHEMA,
+    SYSTEM_INSTRUCTION_MENTOR
+} from './prompts.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -120,7 +137,7 @@ const adoService = new AdoService(
 );
 
 console.log(`[Server] 🔐 API_KEY Present: ${!!process.env.API_KEY || !!process.env.GEMINI_API_KEY ? 'Yes (Loaded)' : 'NO (Gemini Disabled)'}`);
-console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${!!process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
+console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
 console.log(`[Server] 🚀 STARTUP: v13.8.1 (Term Cleanup & Local Resiliency)`);
 console.log(`[Server] 📦 STORAGE: ${process.env.AzureWebJobsStorage ? 'Azure Cloud' : 'Azurite/Local Fallback'}`);
 
@@ -230,18 +247,53 @@ app.get('/commands.html', (req, res) => {
 });
 
 // --- Split-Screen Bridge Context Sync ---
+const CHAT_SESSION_FILE = process.env.WEBSITE_SITE_NAME
+    ? '/home/data/chat-session.json'
+    : path.join(process.cwd(), 'chat-session.json');
+
 let activeContext = {};
+let chatHistorySession = [];
+
+// Load initial chat state
+try {
+    if (fs.existsSync(CHAT_SESSION_FILE)) {
+        chatHistorySession = JSON.parse(fs.readFileSync(CHAT_SESSION_FILE, 'utf8'));
+    }
+} catch (e) {
+    console.error('[Server] Failed to load chat session:', e);
+}
+
+function saveChatSession() {
+    try {
+        fs.writeFileSync(CHAT_SESSION_FILE, JSON.stringify(chatHistorySession, null, 2));
+    } catch (e) {
+        console.error('[Server] Failed to save chat session:', e);
+    }
+}
+
+let routeMPending = null;
+
+app.post('/api/route-m/stage', (req, res) => {
+    routeMPending = req.body.prompt;
+    res.json({ success: true });
+});
+
+app.get('/api/route-m/current', (req, res) => {
+    res.json({ success: true, prompt: routeMPending });
+});
 
 app.post('/api/context/sync', (req, res) => {
-    const { itemId, subject, sender, links } = req.body;
+    const { itemId, subject, sender, links, body, attachments } = req.body;
     activeContext = { 
         itemId, 
         subject, 
         sender, 
         links, 
+        body,
+        attachments,
         timestamp: new Date().toISOString() 
     };
-    console.log(`[Context Sync] Updated active context for item: ${itemId}`);
+    console.log(`[Context Sync] Updated active context for item: ${itemId}. Attachments: ${attachments ? attachments.length : 0}`);
     res.json({ success: true, context: activeContext });
 });
 
@@ -249,10 +301,36 @@ app.get('/api/context/current', (req, res) => {
     res.json({ success: true, context: activeContext });
 });
 
+app.get('/api/context/session', (req, res) => {
+    res.json({ success: true, messages: chatHistorySession });
+});
+
+app.post('/api/context/interrupt', (req, res) => {
+    const { message } = req.body;
+    if (message) {
+        chatHistorySession.push({
+            role: 'system',
+            text: `[URGENT CONTEXT UPDATE]: ${message}`,
+            timestamp: Date.now()
+        });
+        saveChatSession();
+        console.log(`[Context Bus] Interruption injected into session: ${message}`);
+    }
+    res.json({ success: true });
+});
+
+app.post('/api/context/session', (req, res) => {
+    if (Array.isArray(req.body.messages)) {
+        chatHistorySession = req.body.messages;
+        saveChatSession();
+    }
+    res.json({ success: true });
+});
+
 import { SurveyService } from './surveyService.js';
 
 // --- Survey Session State ---
-const SURVEY_SESSION_FILE = !!process.env.WEBSITE_SITE_NAME
+const SURVEY_SESSION_FILE = process.env.WEBSITE_SITE_NAME
     ? '/home/data/survey-session.json'
     : path.join(process.cwd(), 'survey-session.json');
 
@@ -372,7 +450,7 @@ app.post('/api/setup/bootstrap', async (req, res) => {
             res.status(500).json(result);
         }
     } catch (error) {
-        if (error.message && (error.message.includes('401') || error.message.includes('OBO_') || error.message.includes('Unauthorized') || error.message.includes('InvalidAuthenticationToken') || error.message.includes('Expired'))) {
+        if (error.message && (error.message.includes('401') || error.message.includes('OBO_') || error.message.includes('Unauthorized') || error.message.includes('InvalidAuthenticationToken') || error.message.includes('IDX14100') || error.message.includes('Expired'))) {
             return res.status(401).json({ error: error.message });
         }
         res.status(500).json({ error: error.message });
@@ -430,6 +508,7 @@ app.post('/api/worker/trigger', async (req, res) => {
                 console.error('[Server] Worker polling failed to start:', e.message);
                 delete global.workerStarted;
             });
+            schedulerDaemon.startPolling(bootstrapToken);
             console.log('[Server] Local dev environment: Dedicated worker polling started (listening to Queue).');
         }
         
@@ -448,28 +527,58 @@ app.post('/api/worker/start', async (req, res) => {
         if (typeof global.workerStarted === 'undefined') {
             console.log('[Server] Starting embedded worker polling (Local Dev Mode)...');
             try {
+                // Determine if token is valid immediately. If it's a legacy OBO MSA token, this throws,
+                // and we return 401 instantly rather than swallowing it in the background loop.
+                const realToken = await GraphUtility.getGraphToken(bootstrapToken);
+
                 global.workerStarted = true;
+                
                 await workerService.startPolling(bootstrapToken);
+                schedulerDaemon.startPolling(bootstrapToken);
+                
+                if (realToken !== 'MOCK_TOKEN_AI_STUDIO_ONLY') {
+                    await workerService.initializeFolders(realToken);
+                    
+                    if (!global.observerStarted) {
+                        ObserverDaemon.startPolling(bootstrapToken);
+                        global.observerStarted = true;
+                    }
+                }
+                
                 return res.json({ success: true, message: 'Worker polling started.' });
             } catch (e) {
                 console.error('[Server] Failed to start worker polling:', e);
                 delete global.workerStarted;
-                // Must return 401 with the error string so handle401Response catches it
-                return res.status(401).json({ error: e.message || 'Failed to start worker polling.' });
+                // If it's an OBO token error, we MUST return 401 so handle401Response catches it
+                const status = (e.message && (e.message.includes('OBO') || e.message.includes('401') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100'))) ? 401 : 500;
+                return res.status(status).json({ error: e.message || 'Failed to start worker polling.' });
             }
         } else {
              console.log('[Server] Worker polling already running. Updating token and ensuring Graph initialization...');
              if (bootstrapToken) {
                  // Minimizing closure traps: Update the single active token the poller uses
                  workerService.activeBootstrapToken = bootstrapToken;
+                 if (global.observerStarted) {
+                     ObserverDaemon.activeBootstrapToken = bootstrapToken;
+                 }
+                 console.log(`[Server] Updated workerService.activeBootstrapToken to: ${bootstrapToken.substring(0, 20)}...`);
+                 
+                 // DEBUG: is it the exact same object?
+                 console.log(`[Server] Is workerService identical to interval runner? (we can't check easily, but lets log)`);
+                 
+                 schedulerDaemon.startPolling(bootstrapToken);
                  try {
                      const realToken = await GraphUtility.getGraphToken(bootstrapToken);
                      if (realToken !== 'MOCK_TOKEN_AI_STUDIO_ONLY') {
                          await workerService.initializeFolders(realToken);
+                         if (!global.observerStarted) {
+                             ObserverDaemon.startPolling(bootstrapToken);
+                             global.observerStarted = true;
+                         }
                      }
                  } catch (e) {
                      console.warn('[Server] JIT folder init failed during /api/worker/start:', e.message);
-                     if (e.message && e.message.includes('OBO')) {
+                     if (e.message && (e.message.includes('OBO') || e.message.includes('401') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100'))) {
                          console.warn('[Server] Returning 401 for running worker due to invalid token.');
                          return res.status(401).json({ error: e.message });
                      }
@@ -486,7 +595,7 @@ app.post('/api/worker/start', async (req, res) => {
     res.json({ status: 'Worker started or delegated to WebJob' });
 });
 
-const ACTIVITY_LOG_FILE = !!process.env.WEBSITE_SITE_NAME
+const ACTIVITY_LOG_FILE = process.env.WEBSITE_SITE_NAME
     ? '/home/data/activity-log.json'
     : path.join(process.cwd(), 'activity-log.json');
 
@@ -518,11 +627,103 @@ app.get('/api/activities', (req, res) => {
 });
 // ---------------------------
 
+// --- PRINT STORE ---
+const printStore = new Map();
+
+app.post('/api/print/prepare', express.json({limit: '50mb'}), async (req, res) => {
+    try {
+        const payload = req.body;
+        console.log('[Server] /api/print/prepare received html payload length:', payload.html ? payload.html.length : 'none');
+        if (!payload || !payload.html) {
+            return res.status(400).json({ status: 'ERROR', message: 'Missing html payload' });
+        }
+        const uid = payload.uid || "draft";
+
+        // STEP 1: Deep Planning / Deduplication
+        const deepSystemPrompt = buildTechnicalPlanningPrompt();
+        const deepUserPrompt = `Raw Document History:\n\n${payload.html}`;
+
+        const deepEnvelope = {
+            id: `print_prepare_plan_${Date.now()}`,
+            type: 'DEEP_REASONING',
+            payload: { highFidelity: deepUserPrompt },
+            config: { 
+                systemInstruction: deepSystemPrompt,
+                temperature: 0.15,
+                thinkingConfig: { thinkingBudget: 4096 }
+            }
+        };
+
+        console.log('[Server] /api/print/prepare: Executing Step 1 (Deep Planning)...');
+        const deepResult = await executeAiRequest(deepEnvelope);
+        const blueprint = deepResult.result.text;
+        console.log('[Server] /api/print/prepare: Step 1 complete. Blueprint generated.');
+
+        // STEP 2: Shallow Synthesis / Formatting
+        let shallowSystemPrompt = buildPrintShallowSystemPrompt(uid, PERSONA_PROMPTS.PublicRelations);
+        const shallowUserPrompt = `Deep Guidance Blueprint:\n${blueprint}\n\nRaw Document HTML:\n\n${payload.html}\n\nPlease synthesize and integrate any final manual edits across the boundaries using the blueprint above as strict guard rails.`;
+
+        const shallowEnvelope = {
+            id: `print_prepare_synth_${Date.now()}`,
+            type: 'CHAT',
+            payload: { highFidelity: shallowUserPrompt },
+            config: { 
+                systemInstruction: shallowSystemPrompt,
+                temperature: 0.15 
+            }
+        };
+
+        console.log('[Server] /api/print/prepare: Executing Step 2 (Shallow Synthesis)...');
+        const shallowResult = await executeAiRequest(shallowEnvelope);
+        console.log('[Server] /api/print/prepare finished. Sending response.');
+        res.json({ status: 'SUCCESS', html: shallowResult.result.text });
+    } catch (e) {
+        console.error('Print prepare error:', e);
+        res.status(500).json({ status: 'ERROR', message: e.message });
+    }
+});
+
+
+
+app.post('/api/print/store', express.json({limit: '50mb'}), (req, res) => {
+    try {
+        const payload = req.body;
+        console.log('[Server] /api/print/store received:', typeof payload.data, payload.data ? JSON.stringify(payload.data).substring(0, 100) : 'none');
+        if (!payload || !payload.data) {
+            return res.status(400).json({ status: 'ERROR', message: 'Missing data payload' });
+        }
+        const id = crypto.randomUUID();
+        printStore.set(id, payload.data);
+        // Expire after 1 hour (3600000 ms) to prevent memory leaks from unused viz views
+        setTimeout(() => printStore.delete(id), 3600000);
+        res.json({ status: 'SUCCESS', id });
+    } catch (e) {
+        console.error('Print store error:', e);
+        res.status(500).json({ status: 'ERROR', message: e.message });
+    }
+});
+
+app.get('/api/print/:id', (req, res) => {
+    try {
+        const id = req.params.id;
+        if (printStore.has(id)) {
+            res.json({ status: 'SUCCESS', data: printStore.get(id) });
+        } else {
+            res.status(404).json({ status: 'ERROR', message: 'Print data not found. It may have expired.' });
+        }
+    } catch (e) {
+        console.error('Print read error:', e);
+        res.status(500).json({ status: 'ERROR', message: e.message });
+    }
+});
+
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'online',
     mode: 'INTEGRATED_RUNTIME',
-    registers: Dispatcher.getSnapshot()
+    registers: Dispatcher.getSnapshot(),
+    keyPresent: !!process.env.GEMINI_API_KEY || !!process.env.API_KEY,
+    keyStart: process.env.GEMINI_API_KEY ? process.env.GEMINI_API_KEY.substring(0, 4) : 'none'
   });
 });
 
@@ -622,7 +823,7 @@ const agentTools = {
     }
   },
   scan_vso: async () => {
-    const organization = process.env.VSO_ORG || 'grldsndrs';
+    const organization = process.env.VSO_ORG || 'redacted-org';
     const pat = process.env.VSO_KEY;
     if (!pat) return JSON.stringify({ error: "MISSING_VSO_KEY", details: "Agent cannot see VSO repos." });
     
@@ -840,6 +1041,114 @@ app.post('/api/vector/upsert', async (req, res) => {
 import { JASService } from './jasService.js';
 import { LazarusService } from './lazarusService.js';
 import { GraphUtility } from './graphUtility.js';
+import { AdversarialService } from './adversarialService.js';
+
+app.post('/api/jas/hone', async (req, res) => {
+    try {
+        const { jdText } = req.body;
+        if (!jdText) return res.status(400).json({ error: "Missing jdText" });
+        const result = await AdversarialService.hone(jdText);
+        res.json(result);
+    } catch(err) {
+        console.error("Error in /api/jas/hone:", err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/stackexchange/drills', async (req, res) => {
+  const { skill } = req.body;
+  if (!skill) return res.status(400).json({ error: "Skill is required" });
+  try {
+    const url = `https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=votes&tagged=${encodeURIComponent(skill)}&site=stackoverflow&filter=withbody`;
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Failed to fetch from StackExchange");
+    const data = await response.json();
+    res.json({ questions: data.items.slice(0, 5) });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.post('/api/jas/drilling', async (req, res) => {
+    try {
+        const { skill } = req.body;
+        
+        let seQuestions = [];
+        try {
+            // Find recent questions (answered or unanswered)
+            const url = `https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=creation&tagged=${encodeURIComponent(skill)}&site=stackoverflow&filter=withbody`;
+            const seResponse = await fetch(url);
+            if (seResponse.ok) {
+                const data = await seResponse.json();
+                if (data.items && data.items.length > 0) {
+                    seQuestions = data.items.slice(0, 10); // get top 10 recent
+                }
+            }
+        } catch (e) {
+            console.error("SE Fetch error", e);
+        }
+
+        if (seQuestions.length === 0) {
+            return res.json({ 
+                challenge: `Could not find recent StackExchange questions for ${skill}. Describe an architectural scenario where you had to implement ${skill} under strict performance constraints. What was your approach?`,
+                seData: null 
+            });
+        }
+
+        const questionsContext = seQuestions.map(q => `ID: ${q.question_id}\nTitle: ${q.title}\nLink: ${q.link}\nBody: ${q.body_markdown || q.body.substring(0,500)}...`).join('\n\n---\n\n');
+
+        const prompt = buildSkillMentorPrompt(skill, questionsContext);
+
+        const envelope = {
+            id: `drill_${Date.now()}`,
+            type: 'CHAT',
+            payload: { highFidelity: prompt },
+            config: { temperature: 0.2 }
+        };
+
+        const result = await executeAiRequest(envelope);
+        if (result.status === 'SUCCESS') {
+            try {
+                let text = result.result.text;
+                if (text.startsWith('\`\`\`json')) text = text.replace(/\`\`\`json/g, '').replace(/\`\`\`/g, '').trim();
+                const jsonParse = JSON.parse(text);
+                const challengeText = `Real StackExchange Question:\n**${jsonParse.title}**\n\n${jsonParse.body}\n\n*Mentor Guidance:* ${jsonParse.guidance}\n\n[View on StackExchange](${jsonParse.link})`;
+                return res.json({ challenge: challengeText, seData: jsonParse });
+            } catch (e) {
+                console.error("Failed to parse SE drill JSON", e);
+                return res.json({ challenge: result.result.text });
+            }
+        } else {
+            return res.json({ challenge: `Describe an architectural scenario where you had to implement ${skill} under strict performance constraints. What was your approach?` });
+        }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/jas/drilling/evaluate', async (req, res) => {
+    try {
+        const { skill, answer, challenge } = req.body;
+        
+        const prompt = buildSocraticMentorPrompt(skill, challenge, answer);
+
+        const envelope = {
+            id: `eval_${Date.now()}`,
+            type: 'CHAT',
+            payload: { highFidelity: prompt },
+            config: { temperature: 0.4 }
+        };
+
+        const result = await executeAiRequest(envelope);
+        if (result.status === 'SUCCESS') {
+            res.json({ feedback: result.result.text });
+        } else {
+            res.json({ feedback: `Your answer regarding ${skill} is a solid start. Next time, try to quantify the impact of your approach in measurable metrics.` });
+        }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
 
 // --- JAS & LAZARUS ENDPOINTS (Phase 3) ---
 app.post('/api/ingest/finalize', async (req, res) => {
@@ -904,7 +1213,7 @@ app.post('/api/ingest/finalize', async (req, res) => {
         res.json({ status: 'SUCCESS', data: result, adoSuccess });
     } catch (e) {
         console.error(e);
-        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('Expired'))) {
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
             return res.status(401).json({ error: e.message });
         }
         res.status(500).json({ error: e.message });
@@ -1001,7 +1310,7 @@ app.post('/api/ingest/living-document', async (req, res) => {
         res.json({ status: 'SUCCESS', data: livingDoc || { id: targetId }, metadata });
     } catch (e) {
         console.error(e);
-        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('Expired'))) {
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
             return res.status(401).json({ error: e.message });
         }
         res.status(500).json({ error: e.message });
@@ -1026,7 +1335,7 @@ app.post('/api/tasks/delegate', async (req, res) => {
         const docId = await GraphUtility.createLivingDocument(
             accessToken, 
             personaFolderId, 
-            `[Delegated] ${subject}`, 
+            subject, 
             body, 
             ['Nexus: Delegated']
         );
@@ -1034,7 +1343,7 @@ app.post('/api/tasks/delegate', async (req, res) => {
         res.json({ success: true, docId });
     } catch (e) {
         console.error(e);
-        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('Expired'))) {
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
             return res.status(401).json({ error: e.message });
         }
         res.status(500).json({ error: e.message });
@@ -1052,7 +1361,7 @@ app.post('/api/tasks/pending', async (req, res) => {
         res.json({ status: 'SUCCESS', data: tasks });
     } catch (e) {
         console.error(e);
-        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('Expired'))) {
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
             return res.status(401).json({ error: e.message });
         }
         res.status(500).json({ error: e.message });
@@ -1072,7 +1381,27 @@ app.post('/api/tasks/update', async (req, res) => {
         res.json({ status: 'SUCCESS', data: updatedTask });
     } catch (e) {
         console.error(e);
-        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('Expired'))) {
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
+            return res.status(401).json({ error: e.message });
+        }
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/tasks/create', async (req, res) => {
+    const { accessToken: bootstrapToken, title, body, categories, customProperties } = req.body;
+    if (!bootstrapToken || !title) {
+        return res.status(400).json({ error: 'accessToken and title are required.' });
+    }
+
+    try {
+        const accessToken = await GraphUtility.getGraphToken(bootstrapToken);
+        const listId = await GraphUtility.getDefaultTaskList(accessToken);
+        const task = await GraphUtility.createTask(accessToken, listId, title, body, categories || [], "html", customProperties || {});
+        res.json({ status: 'SUCCESS', data: task });
+    } catch (e) {
+        console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
             return res.status(401).json({ error: e.message });
         }
         res.status(500).json({ error: e.message });
@@ -1176,24 +1505,17 @@ app.post('/api/ado/hierarchy', async (req, res) => {
   }
 });
 
+import { VectorQueryService } from './vectorQueryService.js';
+
 // 2. Atomic Decomposition & Stage Determination
 app.post('/api/stackexchange/decompose', async (req, res) => {
   const { questionBody, skillTag, isOnResume } = req.body;
 
   try {
-    // 1. Determine Stage via RAG
-    const skillEmbeddingEnvelope = {
-      id: `embed_${Date.now()}`,
-      type: 'EMBEDDING',
-      payload: { highFidelity: skillTag },
-      config: { taskType: 'RETRIEVAL_QUERY' }
-    };
-    const embedResponse = await executeAiRequest(skillEmbeddingEnvelope);
-    if (embedResponse.status !== 'SUCCESS') throw new Error("Embedding failed");
-    const skillEmbedding = embedResponse.result;
-    
-    const evidenceHits = await vectorStore.query(skillEmbedding, 3);
-    const hasEvidence = evidenceHits.length > 0 && evidenceHits[0].score > 0.75; // Threshold for relevance
+    // 1. Determine Stage via Unified RAG (Grounding in user's real SE history)
+    const ragContext = await VectorQueryService.queryUnifiedRAG(skillTag, ['StackExchange']);
+    const evidenceHits = ragContext.StackExchange || [];
+    const hasEvidence = evidenceHits.length > 0 && evidenceHits[0].score > 0.75; 
     
     let stage = 5;
     if (isOnResume && hasEvidence) stage = 1;
@@ -1202,36 +1524,10 @@ app.post('/api/stackexchange/decompose', async (req, res) => {
     else if (!isOnResume && !hasEvidence) stage = 4;
 
     // 2. Build Prompt based on Stage
-    let systemInstruction = `You are an expert technical instructor and career coach.`;
-    let stageInstructions = "";
-
-    if (stage === 1) {
-      stageInstructions = `STAGE 1 (Reinforce): The user already has this skill on their resume AND has proven evidence. 
-      Do NOT review the same material. Instead, locate or invent a scenario where this same underlying skill appears in a completely NEW context (different domain, genre, or application). The goal is skill transfer and contextual flexibility.`;
-    } else if (stage === 2) {
-      stageInstructions = `STAGE 2 (Generate Artifact): The user claims this skill but lacks evidence. 
-      Surface a real, highly relevant, and challenging problem that meaningfully exercises this skill. The goal is for the user to solve it so they can contribute a real answer as verifiable evidence.`;
-    } else if (stage === 3) {
-      stageInstructions = `STAGE 3 (Surface Hidden Competence): The user has proven evidence but it's not on their resume. 
-      Enter "rapid-fire" mode. Identify a sequence of 2-3 quick, meaningful questions the user can answer to add incremental value to existing discussions, building cumulative credibility. Also, ask them to summarize the business value of their past work.`;
-    } else if (stage === 4) {
-      stageInstructions = `STAGE 4 (Build Foundation): The user does not claim this skill and has no evidence. 
-      Identify a progression of real questions that incrementally build prerequisite skills. These smaller competencies should converge into a new, coherent skill class.`;
-    } else {
-      stageInstructions = `STAGE 5 (Expand Domain): This skill is outside the user's current domain. 
-      Locate genuinely basic questions within this new domain and actively guide the user through constructing a real, relevant, and nuanced answer. Emphasize meaningful participation from the start.`;
-    }
-
-    let evidenceContext = hasEvidence ? `\n\nUSER'S PAST EVIDENCE:\n${evidenceHits.map(h => `[Source: ${h.metadata.source || h.metadata.site || 'unknown'}]\n${h.metadata.rawText || h.text}`).join('\n\n')}` : "";
-
-    const prompt = `
-${stageInstructions}
-
-Given the following technical topic related to the skill "${skillTag}", break it down into 2 to 6 minimal, atomic micro-tasks required for a correct solution, tailored to the Stage instructions above.
-Output strictly as a JSON array of strings.${evidenceContext}
-
-TOPIC/QUESTION:
-${questionBody}`;
+    let systemInstruction = SYSTEM_INSTRUCTION_MENTOR;
+    
+    let evidenceHitsText = hasEvidence ? evidenceHits.map(h => `[Source: ${h.metadata.source || h.metadata.site || 'unknown'}]\n${h.metadata.rawText || h.text}`).join('\n\n') : "";
+    const prompt = buildDecomposeTaskPrompt(stage, skillTag, hasEvidence, evidenceHitsText) + questionBody;
 
     const envelope = {
       id: `decompose_${Date.now()}`,
@@ -1257,20 +1553,16 @@ app.post('/api/stackexchange/reverse-prompt', async (req, res) => {
   const { microTask, skillTag, stage } = req.body;
 
   try {
-    const prompt = `You are an expert technical interviewer.
-Generate a short, targeted prompt asking the user to explain or solve the following micro-task in their own words.
-Keep in mind the user is at STAGE ${stage} for this skill.
-Also provide a brief grading rubric.
-Output strictly as JSON: { "prompt": "...", "rubric": ["...", "..."] }
-
-MICRO-TASK: ${microTask}
-SKILL: ${skillTag}`;
+    const prompt = buildTechnicalInterviewerPrompt(microTask, skillTag, stage);
 
     const envelope = {
       id: `revprompt_${Date.now()}`,
       type: 'QUICK_ANALYSIS',
       payload: { highFidelity: prompt },
-      config: { response_format: { type: 'json_object' } }
+      config: { 
+        responseMimeType: 'application/json',
+        responseSchema: TECHNICAL_INTERVIWER_SCHEMA
+      }
     };
 
     const response = await executeAiRequest(envelope);
@@ -1288,21 +1580,16 @@ app.post('/api/stackexchange/critique', async (req, res) => {
   const { userAnswer, microTask, rubric } = req.body;
 
   try {
-    const prompt = `You are an expert technical editor.
-Evaluate the user's answer to the micro-task based on the rubric.
-Return an edited draft that improves clarity, correctness, and concision while preserving the user's voice.
-Provide a one-line rationale for your edits.
-Output strictly as JSON: { "editedDraft": "...", "rationale": "..." }
-
-MICRO-TASK: ${microTask}
-RUBRIC: ${JSON.stringify(rubric)}
-USER ANSWER: ${userAnswer}`;
+    const prompt = buildTechnicalEditorPrompt(microTask, rubric, userAnswer);
 
     const envelope = {
       id: `critique_${Date.now()}`,
       type: 'QUICK_ANALYSIS',
       payload: { highFidelity: prompt },
-      config: { response_format: { type: 'json_object' } }
+      config: { 
+        responseMimeType: 'application/json',
+        responseSchema: TECHNICAL_EDITOR_SCHEMA
+      }
     };
 
     const response = await executeAiRequest(envelope);
@@ -1332,20 +1619,23 @@ app.post('/api/process/receive-delegate', async (req, res) => {
   if (!rawText) return res.status(400).json({ error: 'rawText is required' });
 
   try {
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || process.env.API_KEY });
-      
-      const result = await ai.models.generateContent({
-          model: getModelName('D', 'preview'),
-          contents: `You are a data extraction assistant. The user has pasted the following raw text from an AI assistant. Your job is to extract the core JSON payload that matches the expected type: ${expectedType || 'JSON'}. Output STRICTLY valid JSON, with no markdown formatting or extra text.\n\nRAW TEXT:\n${rawText}`,
+      const envelope = {
+          id: `receive_delegate_${Date.now()}`,
+          type: 'QUICK_ANALYSIS',
+          payload: { highFidelity: `You are a data extraction assistant. The user has pasted the following raw text from an AI assistant. Your job is to extract the core JSON payload that matches the expected type: ${expectedType || 'JSON'}. Output STRICTLY valid JSON, with no markdown formatting or extra text.\n\nRAW TEXT:\n${rawText}` },
           config: { responseMimeType: 'application/json' }
-      });
+      };
+      
+      const result = await executeAiRequest(envelope);
+      if (result.status !== 'SUCCESS') {
+          throw new Error(`AI Execution failed: ${result.reason}`);
+      }
       
       let parsed;
       try {
-          parsed = JSON.parse(result.text);
+          parsed = JSON.parse(result.result.text);
       } catch (e) {
-          const cleanJson = result.text.trim().replace(/^```json\s*/, '').replace(/\s*```$/, '');
+          const cleanJson = result.result.text.trim().replace(/^```json\s*/, '').replace(/\s*```$/, '');
           parsed = JSON.parse(cleanJson);
       }
       
@@ -1752,7 +2042,7 @@ app.post('/api/onenote/pages', async (req, res) => {
         res.json({ status: 'SUCCESS', data });
     } catch (e) {
         console.error("OneNote Proxy Error:", e);
-        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('Expired'))) {
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
             return res.status(401).json({ error: e.message });
         }
         res.status(500).json({ error: e.message });
@@ -1824,7 +2114,7 @@ app.post('/api/onenote/ingest', async (req, res) => {
     res.json({ status: 'SUCCESS', indexedChunks: totalIndexed });
   } catch (e) {
     console.error("OneNote Ingestion Error:", e);
-    if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('Expired'))) {
+    if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
         return res.status(401).json({ error: e.message });
     }
     res.status(500).json({ error: e.message });
@@ -2321,6 +2611,46 @@ app.get('/api/ingest/check-hash/:hash', async (req, res) => {
   }
 });
 
+// Quick Scan Procedure - Combines all branch counts for gap analysis
+app.get('/api/ingest/scan-git', async (req, res) => {
+  try {
+    const existingIds = db.getAllVectors().map(v => v.id);
+    const existingIdsSet = new Set(existingIds);
+    const categories = ['github', 'vso', 'stackexchange', 'resume_rag', 'vector_chunk'];
+    
+    let totalStored = 0;
+    let totalMissing = 0;
+    const details = {};
+
+    categories.forEach(cat => {
+      const branchName = `lineage/${cat}`;
+      try {
+        // We use limit 100000 just to do a dry-run count quickly
+        const pending = gitStorageService.getUnprocessedComponents(branchName, existingIdsSet, 100000);
+        const stored = gitStorageService.listComponents(branchName);
+        totalStored += stored.length;
+        totalMissing += pending.length;
+        details[cat] = {
+           safelyBackedUpToNexus: stored.length,
+           pendingVectorization: pending.length
+        };
+      } catch (e) {
+         // Branch might not exist, ignore
+      }
+    });
+
+    res.json({
+        status: 'SUCCESS',
+        totalVectorsInDB: existingIds.length,
+        totalRawChunksInNexus: totalStored,
+        overallGap: totalMissing,
+        details
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // 1.45 API to recover missed git chunks
 app.get('/api/ingest/recover-git/:category', async (req, res) => {
   const { category } = req.params;
@@ -2491,16 +2821,28 @@ app.post('/api/ingest/url', async (req, res) => {
   if (!url) return res.status(400).json({ error: "No URL provided" });
 
   try {
+    // Validate URL upfront
+    let urlObj;
+    try {
+      urlObj = new URL(url);
+    } catch (e) {
+      return res.status(400).json({ error: "Invalid URL format provided." });
+    }
+
     // Convert sharing link to direct download link
     let downloadUrl = url;
     if (url.includes('sharepoint.com') || url.includes('1drv.ms')) {
-      const urlObj = new URL(url);
       urlObj.searchParams.set('download', '1');
       downloadUrl = urlObj.toString();
     }
 
-    const response = await fetch(downloadUrl);
-    if (!response.ok) throw new Error(`Failed to download file: ${response.statusText}`);
+    const response = await fetch(downloadUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8'
+      }
+    });
+    if (!response.ok) throw new Error(`Fetch failed with HTTP ${response.status}: ${response.statusText}. The website might be blocking bots.`);
 
     const buffer = Buffer.from(await response.arrayBuffer());
     
@@ -2508,12 +2850,17 @@ app.post('/api/ingest/url', async (req, res) => {
     let ext = '.txt';
     let originalname = 'cloud_file';
     const contentDisposition = response.headers.get('content-disposition');
+    const contentType = response.headers.get('content-type') || '';
+    
     if (contentDisposition && contentDisposition.includes('filename=')) {
       const match = contentDisposition.match(/filename="?([^"]+)"?/);
       if (match) {
         originalname = match[1];
         ext = path.extname(originalname).toLowerCase();
       }
+    } else if (contentType.includes('text/html')) {
+      ext = '.html';
+      originalname = new URL(downloadUrl).hostname + '.html';
     } else {
       // Guess from URL path
       const urlPath = new URL(downloadUrl).pathname;
@@ -2611,7 +2958,7 @@ app.post('/api/rag/query', async (req, res) => {
 
 // 1.6 Ingest Azure DevOps (VSO)
 app.post('/api/vso/ingest', async (req, res) => {
-  const organization = req.body.organization || process.env.VSO_ORG || 'grldsndrs';
+  const organization = req.body.organization || process.env.VSO_ORG || 'redacted-org';
   const pat = req.body.pat || process.env.VSO_KEY;
   if (!organization || !pat) return res.status(400).json({ error: "Missing organization or PAT (VSO_KEY in .env)" });
 
@@ -2639,7 +2986,7 @@ app.post('/api/vso/ingest', async (req, res) => {
     }
     const projData = await projRes.json();
 
-    const ALLOWED_EXTENSIONS = ['.js', '.ts', '.jsx', '.tsx', '.py', '.cs', '.java', '.md', '.json', '.html', '.css', '.cpp', '.h', '.go', '.rs', '.xmt', '.r', '.m', '.vpp', '.rtf', '.ipynb'];
+    const ALLOWED_EXTENSIONS = ['.js', '.ts', '.jsx', '.tsx', '.py', '.cs', '.java', '.md', '.json', '.html', '.css', '.cpp', '.h', '.go', '.rs', '.xmt', '.r', '.m', '.vpp', '.rtf', '.ipynb', '.log', '.txt'];
 
     // 2. For each project, get repos
     for (const project of projData.value) {
@@ -2697,10 +3044,10 @@ app.post('/api/vso/ingest', async (req, res) => {
           // Limit to a reasonable number of files per repo to avoid massive payloads/timeouts
           let processedFiles = 0;
           for (const file of files) {
-            if (processedFiles >= 100) break; // Safety limit
+            if (processedFiles >= 1500) break; // Safety limit
             const ext = path.extname(file.path).toLowerCase();
             if (ALLOWED_EXTENSIONS.includes(ext)) {
-              sendMsg({ type: 'progress', message: `Fetching file: ${file.path} (${processedFiles}/100)` });
+              sendMsg({ type: 'progress', message: `Fetching file: ${file.path} (${processedFiles}/1500)` });
               // Fetch file content with retries and delay
               let retries = 3;
               let contentRes = null;

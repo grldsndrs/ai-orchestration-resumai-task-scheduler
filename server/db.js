@@ -175,7 +175,25 @@ export async function queryVectors(queryEmbedding, topK = 5, options = {}) {
 
     if (!vectors || vectors.length === 0) return [];
 
-    const results = vectors.map(vec => {
+    let queryableVectors = vectors;
+    
+    // Enforce strict silo boundaries if a source filter is provided
+    if (options.source) {
+        let expectedType = options.source;
+        // Map conceptual silo names to underlying storage sourceTypes
+        if (options.source === 'eRAG') expectedType = 'DOCUMENT';
+        if (options.source === 'ADO') expectedType = 'REPOSITORY';
+        if (options.source === 'StackExchange') expectedType = 'STACK_EXCHANGE';
+        if (options.source === 'Inspiration' || options.source === 'Inspiration (Social/Web)') expectedType = 'EXTERNAL_INSPIRATION';
+        
+        queryableVectors = vectors.filter(v => v.metadata && (v.metadata.sourceType === expectedType || v.metadata.source === expectedType));
+    } else {
+        // If no specific source is requested, exclude EXTERNAL_INSPIRATION 
+        // to prevent third-party strategies from polluting the user's primary RAG (which contains only their own work)
+        queryableVectors = vectors.filter(v => !v.metadata || v.metadata.sourceType !== 'EXTERNAL_INSPIRATION');
+    }
+
+    const results = queryableVectors.map(vec => {
         const score = cosineSimilarity(queryEmbedding, vec.embedding);
         return {
             id: vec.id,

@@ -6,7 +6,7 @@
 
   <!-- RUNIT IDENTITY: Distinct UUID to prevent collision with dev templates -->
   <Id>8335fe11-80f8-4371-836e-4b1162b4093b</Id>
-  <Version>13.7.43</Version>
+  <Version>13.7.54</Version>
   <ProviderName>MSA Corp</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
   <DisplayName DefaultValue="MSA Control Plane (PROD)" />
@@ -69,6 +69,8 @@
   <Rule xsi:type="RuleCollection" Mode="Or">
     <Rule xsi:type="ItemIs" ItemType="Message" FormType="Read" />
     <Rule xsi:type="ItemIs" ItemType="Message" FormType="Edit" />
+    <Rule xsi:type="ItemIs" ItemType="Appointment" FormType="Read" />
+    <Rule xsi:type="ItemIs" ItemType="Appointment" FormType="Edit" />
   </Rule>
 
   <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides" xsi:type="VersionOverridesV1_0">
@@ -100,8 +102,9 @@
       </bt:Images>
       <bt:Urls>
         <bt:Url id="funcUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/commands.html?v=13.7.42&amp;outlook=true" />
-        <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true" />
+        <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.51&amp;outlook=true" />
         <bt:Url id="surveyAssistantUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true&amp;tab=command" />
+        <bt:Url id="calendarTaskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.44&amp;outlook=true&amp;route=calendar" />
       </bt:Urls>
       <bt:ShortStrings>
         <bt:String id="customTabLabel" DefaultValue="MSA Custom Tab" />
@@ -122,6 +125,7 @@
         <bt:String id="btnSurveyAssistantLabel" DefaultValue="Survey Assistant" />
         <bt:String id="lazarusGroupLabel" DefaultValue="Lazarus Workflow" />
         <bt:String id="btnModernizeCodeLabel" DefaultValue="Modernize Code" />
+        <bt:String id="btnRenderPrintDashboardLabel" DefaultValue="Print View" />
       </bt:ShortStrings>
       <bt:LongStrings>
         <bt:String id="btnDesc" DefaultValue="Opens the Connection Test Pane." />
@@ -139,6 +143,7 @@
         <bt:String id="btnCommitToADODesc" DefaultValue="Commit to Azure DevOps." />
         <bt:String id="btnSurveyAssistantDesc" DefaultValue="Launch the JAS Survey Assistant workspace." />
         <bt:String id="btnModernizeCodeDesc" DefaultValue="Modernize legacy code." />
+        <bt:String id="btnRenderPrintDashboardDesc" DefaultValue="Generate and open a print view dashboard." />
       </bt:LongStrings>
     </Resources>
     <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides/1.1" xsi:type="VersionOverridesV1_1">
@@ -278,6 +283,12 @@
                         <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
                         <Action xsi:type="ExecuteFunction"><FunctionName>runJASCommitToADO</FunctionName></Action>
                       </Item>
+                      <Item id="btnRenderPrintDashboard">
+                        <Label resid="btnRenderPrintDashboardLabel" />
+                        <Supertip><Title resid="btnRenderPrintDashboardLabel" /><Description resid="btnRenderPrintDashboardDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>renderPrintDashboard</FunctionName></Action>
+                      </Item>
                     </Items>
                   </Control>
                 </Group>
@@ -386,7 +397,63 @@
                         <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
                         <Action xsi:type="ExecuteFunction"><FunctionName>runJASCommitToADO</FunctionName></Action>
                       </Item>
+                      <Item id="btnRenderPrintDashboardCompose">
+                        <Label resid="btnRenderPrintDashboardLabel" />
+                        <Supertip><Title resid="btnRenderPrintDashboardLabel" /><Description resid="btnRenderPrintDashboardDesc" /></Supertip>
+                        <Icon><bt:Image size="16" resid="icon16" /><bt:Image size="32" resid="icon32" /><bt:Image size="80" resid="icon80" /></Icon>
+                        <Action xsi:type="ExecuteFunction"><FunctionName>renderPrintDashboard</FunctionName></Action>
+                      </Item>
                     </Items>
+                  </Control>
+                </Group>
+              </OfficeTab>
+            </ExtensionPoint>
+
+            <!-- Extension for CALENDAR ATTENDEE (Read) -->
+            <ExtensionPoint xsi:type="AppointmentAttendeeCommandSurface">
+              <OfficeTab id="TabDefault">
+                <Group id="apptAttendeeGroup">
+                  <Label resid="groupLabel" />
+                  <Control xsi:type="Button" id="apptAttendeeOpenPaneButton">
+                    <Label resid="btnLabel" />
+                    <Supertip>
+                      <Title resid="btnLabel" />
+                      <Description resid="btnDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Action xsi:type="ShowTaskpane">
+                      <SourceLocation resid="calendarTaskpaneUrl" />
+                      <SupportsPinning>true</SupportsPinning>
+                    </Action>
+                  </Control>
+                </Group>
+              </OfficeTab>
+            </ExtensionPoint>
+
+            <!-- Extension for CALENDAR ORGANIZER (Compose) -->
+            <ExtensionPoint xsi:type="AppointmentOrganizerCommandSurface">
+              <OfficeTab id="TabDefault">
+                <Group id="apptOrganizerGroup">
+                  <Label resid="groupLabel" />
+                  <Control xsi:type="Button" id="apptOrganizerOpenPaneButton">
+                    <Label resid="btnLabel" />
+                    <Supertip>
+                      <Title resid="btnLabel" />
+                      <Description resid="btnDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="icon16" />
+                      <bt:Image size="32" resid="icon32" />
+                      <bt:Image size="80" resid="icon80" />
+                    </Icon>
+                    <Action xsi:type="ShowTaskpane">
+                      <SourceLocation resid="calendarTaskpaneUrl" />
+                      <SupportsPinning>true</SupportsPinning>
+                    </Action>
                   </Control>
                 </Group>
               </OfficeTab>
@@ -402,7 +469,8 @@
         </bt:Images>
         <bt:Urls>
           <bt:Url id="funcUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/commands.html?v=13.7.42&amp;outlook=true" />
-          <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.42&amp;outlook=true" />
+          <bt:Url id="taskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.51&amp;outlook=true" />
+          <bt:Url id="calendarTaskpaneUrl" DefaultValue="https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net/index.html?v=13.7.44&amp;outlook=true&amp;route=calendar" />
         </bt:Urls>
         <bt:ShortStrings>
           <bt:String id="customTabLabel" DefaultValue="MSA Custom Tab" />
@@ -423,6 +491,7 @@
           <bt:String id="btnSurveyAssistantLabel" DefaultValue="Survey Assistant" />
           <bt:String id="lazarusGroupLabel" DefaultValue="Lazarus Workflow" />
           <bt:String id="btnModernizeCodeLabel" DefaultValue="Modernize Code" />
+          <bt:String id="btnRenderPrintDashboardLabel" DefaultValue="Print View" />
         </bt:ShortStrings>
         <bt:LongStrings>
           <bt:String id="btnDesc" DefaultValue="Opens the Connection Test Pane." />
@@ -440,6 +509,7 @@
           <bt:String id="btnCommitToADODesc" DefaultValue="Commit to Azure DevOps." />
           <bt:String id="btnSurveyAssistantDesc" DefaultValue="Launch the JAS Survey Assistant workspace." />
           <bt:String id="btnModernizeCodeDesc" DefaultValue="Modernize legacy code." />
+          <bt:String id="btnRenderPrintDashboardDesc" DefaultValue="Generate and open a print view dashboard." />
         </bt:LongStrings>
       </Resources>
       <WebApplicationInfo>

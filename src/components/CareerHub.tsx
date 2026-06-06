@@ -42,7 +42,7 @@ export const CareerHub: React.FC<CareerHubProps> = (props) => {
         </button>
       </div>
       <div className="flex-1 overflow-hidden">
-        {activeTab === 'REFINERY' && <Refinery {...props} />}
+        {activeTab === 'REFINERY' && <Refinery />}
         {activeTab === 'STACK_EXCHANGE' && (
           <StackExchangeDrill
             pendingDrills={props.pendingDrills}

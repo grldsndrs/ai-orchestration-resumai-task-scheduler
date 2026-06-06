@@ -1,4 +1,5 @@
 import { executeAiRequest } from './aiExecutor.js';
+import { CAPACITY_ENGINE_SCHEMA, buildCapacityEnginePrompt } from './prompts.js';
 
 export class CapacityEngine {
     // Phase 4: Task 4.1 - Graph Webhooks (Subscriptions)
@@ -108,25 +109,15 @@ export class CapacityEngine {
                 }
             }
 
-            const prompt = `
-                Extract scheduling information from the following text (and any provided images).
-                You are also provided with the event's metadata (UI-selected start/end times).
-                If the text/images conflict with the metadata, the text/images (unprocessed data) take priority.
-                
-                Metadata Start: ${event.start?.dateTime}
-                Metadata End: ${event.end?.dateTime}
-                Text: "${event.bodyPreview}"
-                
-                Return a JSON array of events with 'subject', 'start' (ISO 8601), 'end' (ISO 8601), and 'category' (Work, Social, or Play).
-                If you detected a conflict between the metadata and the text, include a 'conflictWarning' string field in the event object explaining the conflict.
-            `;
+            const prompt = buildCapacityEnginePrompt(event.start?.dateTime, event.end?.dateTime, event.bodyPreview);
 
             const envelope = {
                 id: `schedule_request_${Date.now()}`,
                 type: 'QUICK_ANALYSIS',
                 payload: { highFidelity: prompt },
                 config: {
-                    responseMimeType: 'application/json'
+                    responseMimeType: 'application/json',
+                    responseSchema: CAPACITY_ENGINE_SCHEMA
                 }
             };
 

@@ -89,17 +89,3 @@ scripts/verify-copilot.ps1
 
 # Data directory
 data/
-
-# Documentation secrets / configs
-docs/setup/
-docs/knowledge/
-test-results/
-playwright-report/
-azurite/
-__azurite_db*
-.azurite/
-__queuestorage__
-*.jsonl
-*.txt
-tmp/
-scratch/

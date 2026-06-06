@@ -18,7 +18,7 @@ This workflow leverages the new "Sticky" Pinned Taskpane and Reading Pane Action
 ### Phase 2: Automation & Scheduling (The "Skim")
 Regardless of whether Path A or Path B was used, the backend executes the following transaction:
 1. **AI Processing:** Runs initial forensics/analysis based on the intention.
-2. **ADO Sync (The Schedule):** Creates an Azure DevOps Work Item (Task/Epic) containing the summary. *This places the item on the user's schedule.*
+2. **Native Capture & Scheduling:** The user utilizes native Microsoft Outlook features (Flagging, Categorizing, or adding to 'My Day') to capture, save, and schedule work. The system preserves the AI context so it is ready when the user opens the item later.
 3. **Living Document Creation:** Creates a "Living Document" (an email with the AI status card prepended) in the correct pipeline folder (e.g., `_JAS_Pipeline`).
 4. **Original Cleanup:** Moves or deletes the original raw email from the Inbox to keep it clean.
 
@@ -27,6 +27,32 @@ Regardless of whether Path A or Path B was used, the backend executes the follow
 2. User selects the Living Document.
 3. The pinned Add-in instantly recognizes the item, reads its Extended Properties, and loads the context-aware UI (e.g., `JasForm.tsx` pre-loaded with the Viability Score, Word Cloud, and Spin Strategy tools).
 4. User executes deep work directly from the Add-in.
+
+### Phase 4: Strategy & Orchestrator Comparison (The "Orchestrator")
+1. The Orchestrator compares the Market Forensics against the user's **Unified RAG**. This RAG is an isolated hierarchical structure containing:
+    *   **eRAG:** The subpart focused on learning (MindMaps, structured concepts).
+    *   **ADO Repos:** Past project commits and work items (Proof of Execution/Work).
+    *   **StackExchange Items:** Q&A threads and applied problem-solving (The bridge between "What I know how to do" and "What I have actually done").
+    *   **EXTERNAL_INSPIRATION (Auxiliary Silo):** Third-party techniques, social/web elements (e.g., LinkedIn posts, web trends). This silo is strictly isolated to prevent the AI from claiming or citing external/third-party work as the user's authentic, pre-existing experience.
+2. **Accessing the Silos (The Inspiration Protocol):**
+    *   Standard queries to the Vector Store (Unified RAG) strictly filter out `EXTERNAL_INSPIRATION` results by default.
+    *   To leverage external insights or structural techniques, the AI MUST explicitly output the structured JSON protocol command `FETCH_INSPIRATIONS` with a targeted search string (e.g., `{ "action": "FETCH_INSPIRATIONS", "query": "adversarial negotiation" }`).
+    *   This invokes a dedicated backend retrieval on the isolated `EXTERNAL_INSPIRATION` database silo and embeds the highly scored findings back into the session context.
+3. It assesses the precise overlap between the Job Description requirements and the user's documented abilities and past work found in the Unified RAG.
+4. The Orchestrator outputs strategic advice identifying gaps, spin opportunities, and validation flags before writing the resume.
+
+### Phase 5: Adversarial Honing (The "Crystal Resume")
+1. The user initiates the creation of the **Crystal Resume** within the Add-in or Refinery.
+2. The Orchestrator triggers an **Adversarial Honing (Debate)** process between specialized AI roles.
+3. This involves a back-and-forth dialogue where one role acts as the "Ghostwriter / Advocate" trying to position the user, while the other acts as the "Skeptical Technical Recruiter" pushing back on unsubstantiated claims or buzzwords.
+4. The resume drafts are iteratively refined and synthesized into a final, bulletproof "Crystal Resume".
+5. The result strictly draws from the **Unified RAG** (eRAG, ADO, and StackExchange evidence) to ensure the user can defend every bullet point on the spot.
+
+### Phase 6: Skill Reinforcement (The "Stack Drills")
+1. The tail end of the workflow focuses on long-term growth.
+2. **Weakness Identification:** The gaps identified in Phase 4 and 5 are flagged for resolution.
+3. **Drill Execution:** The system triggers **Stack Drills**—focused practice sessions that build up weak skills by leaning on the user's strong skills.
+4. **Contextual Grounding:** These drills utilize StackExchange items and applied Q&A contexts as the foundation for the learning exercises.
 
 ---
 
@@ -39,8 +65,8 @@ Regardless of whether Path A or Path B was used, the backend executes the follow
 
 ### Future Setup (The Unified Pipeline)
 *   **UI:** Pinned Taskpane is context-aware. It reads the `itemId` of the currently selected email. If it's a Living Document, it loads the saved state. Reading Pane buttons trigger the backend and refresh the UI.
-*   **Backend Ingest:** Upgraded to handle the full transaction: AI Analysis -> ADO Task Creation -> Visible Living Document Creation -> Original Email Cleanup.
-*   **Worker Service:** Upgraded to act as a true staging processor. It will no longer delete emails. It will process them, sync to ADO, and leave the Living Document in the appropriate pipeline folder for the user to pick up in the Add-in.
+*   **Backend Ingest:** Upgraded to handle the full transaction: AI Analysis -> Visible Living Document Creation -> Original Email Cleanup.
+*   **Worker Service:** Upgraded to act as a true staging processor. It will no longer delete emails. It will process them, sync to the Unified RAG, and leave the Living Document in the appropriate pipeline folder for the user to pick up in the Add-in.
 
 ---
 

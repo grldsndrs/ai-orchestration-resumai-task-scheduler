@@ -121,13 +121,59 @@ export default function SkillDrill({ pendingDrills, setPendingDrills, marketAnal
   const handleScheduleDrill = async () => {
     if (!selectedTask || !reversePrompt) return;
     setIsScheduling(true);
+    setScheduleStatus(null);
     
-    // Simulate scheduling logic where Gemini sets properties (duration, cognitive load, priority)
-    // and pushes to OneNote/Tasklist.
-    setTimeout(() => {
-      setScheduleStatus(`Successfully scheduled to Tasklist. Gemini assigned: [Priority: High, Est. Time: 25m, Stage: ${stage}]`);
-      setIsScheduling(false);
-    }, 1500);
+    try {
+      // Get Office token
+      const accessToken = await new Promise<string>((resolve, reject) => {
+        if (typeof Office === 'undefined' || !Office.context) {
+          reject(new Error("Office Context not available"));
+          return;
+        }
+        
+        const context = Office.context as any;
+        if (!context.auth) {
+          reject(new Error("Office.context.auth is not available in this environment."));
+          return;
+        }
+
+        context.auth.getAccessTokenAsync((result: any) => {
+          if (result.status === "succeeded") {
+            resolve(result.value);
+          } else {
+            reject(new Error(result.error.message));
+          }
+        });
+      });
+
+      const bodyContent = `
+        <h3>Skill Drill: ${skillTag}</h3>
+        <p><strong>Stage:</strong> ${stage}</p>
+        <p><strong>Task:</strong> ${selectedTask}</p>
+        <hr />
+        <p><strong>Prompt:</strong> ${reversePrompt.prompt}</p>
+        <p><strong>Rubric:</strong></p>
+        <ul>${reversePrompt.rubric.map(r => `<li>${r}</li>`).join('')}</ul>
+      `;
+
+      const result = await AIFeatureMan.getInstance().scheduleDrillTask(
+        accessToken,
+        `Drill: ${skillTag} - ${selectedTask.substring(0, 50)}...`,
+        bodyContent,
+        stage || 0,
+        skillTag
+      );
+
+      if (result.status === 'SUCCESS') {
+        setScheduleStatus(`Successfully scheduled to Tasklist. [ID: ${result.data.id.substring(0, 8)}...]`);
+      } else {
+        setScheduleStatus(`Error: ${result.error}`);
+      }
+    } catch (e: any) {
+      console.error(e);
+      setScheduleStatus(`Failed to schedule: ${e.message}. (Are you in the Outlook Add-in?)`);
+    }
+    setIsScheduling(false);
   };
 
   return (

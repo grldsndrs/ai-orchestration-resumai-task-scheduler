@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Calendar, CheckCircle, Target, MessageSquare, Link as LinkIcon, Plus, ExternalLink } from 'lucide-react';
+import { Calendar, CheckCircle, Target, MessageSquare, Link as LinkIcon, Plus, ExternalLink, Play } from 'lucide-react';
 import { RoutingService } from '../services/RoutingService';
+import { SchedulerService } from '../services/SchedulerService';
+import { MsaGraphClient } from '../engine/core';
 
 export default function CommandCenter() {
   const [reconciliationMode, setReconciliationMode] = useState<'morning' | 'evening'>('morning');
@@ -8,18 +10,38 @@ export default function CommandCenter() {
   const [chatInput, setChatInput] = useState('');
   const [activeContext, setActiveContext] = useState<any>(null);
   const [isDecomposing, setIsDecomposing] = useState(false);
+  const [isScheduling, setIsScheduling] = useState(false);
   const [nexusTasks, setNexusTasks] = useState<any[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => {
-    const fetchNexusTasks = async () => {
-        try {
-            const tasks = await RoutingService.getPendingTasks();
-            setNexusTasks(tasks.filter(t => t.subject.startsWith('[NEXUS]')));
-        } catch (e) {
-            console.error("Failed to fetch Nexus tasks", e);
+  const fetchNexusTasks = async () => {
+      try {
+          const tasks = await RoutingService.getPendingTasks();
+          setNexusTasks(tasks.filter(t => t.subject.startsWith('[NEXUS]')));
+      } catch (e) {
+          console.error("Failed to fetch Nexus tasks", e);
+      }
+  };
+
+  const handleRunScheduler = async () => {
+    setIsScheduling(true);
+    try {
+        const graphClient = new MsaGraphClient();
+        const token = localStorage.getItem('nexus_microsoft_token');
+        if (token) {
+            graphClient.setFallbackToken(token);
         }
-    };
+        const scheduler = new SchedulerService(graphClient);
+        await scheduler.processQueue((msg) => console.log(msg), { useAI: true });
+        await fetchNexusTasks();
+    } catch (e) {
+        console.error("Scheduler Error:", e);
+    } finally {
+        setIsScheduling(false);
+    }
+  };
+
+  useEffect(() => {
     fetchNexusTasks();
     const interval = setInterval(fetchNexusTasks, 30000); // Polling every 30s
     return () => clearInterval(interval);
@@ -38,8 +60,10 @@ export default function CommandCenter() {
         const res = await fetch('/api/context/current');
         if (res.ok) {
           const data = await res.json();
-          if (data.context && data.context.itemId) {
+          if (data.context) {
             setActiveContext(data.context);
+          } else {
+            setActiveContext(null);
           }
         }
       } catch (e) {
@@ -196,7 +220,17 @@ export default function CommandCenter() {
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Foci Canvas */}
         <div className="xl:col-span-2 bg-slate-800/50 p-5 rounded-xl border border-slate-700">
-          <h2 className="text-xl font-semibold mb-4 flex items-center"><Calendar className="mr-2 text-emerald-400"/> Foci Canvas</h2>
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-xl font-semibold flex items-center"><Calendar className="mr-2 text-emerald-400"/> Foci Canvas</h2>
+            <button
+              onClick={handleRunScheduler}
+              disabled={isScheduling || nexusTasks.length === 0}
+              className="px-3 py-1.5 bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 border border-emerald-500/30 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 flex items-center gap-2"
+            >
+              {isScheduling ? <Plus className="animate-spin" size={16} /> : <Play size={16} />}
+              Auto-Schedule
+            </button>
+          </div>
           <div className="space-y-4">
             {['Deep Work (Focus)', 'Social / Networking', 'Health / Play'].map(foci => (
               <div key={foci} className="p-4 bg-slate-900/80 rounded-lg border border-slate-700 min-h-[120px]"

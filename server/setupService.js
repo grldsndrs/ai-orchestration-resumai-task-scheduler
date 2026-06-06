@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'url';
@@ -42,14 +41,17 @@ export class SetupService {
             }
 
             // 1. Create Outlook Categories
-            await this.ensureCategory(accessToken, 'Work', 'preset1');
-            await this.ensureCategory(accessToken, 'Social', 'preset2');
-            await this.ensureCategory(accessToken, 'Play', 'preset3');
-            await this.ensureCategory(accessToken, 'AI Schedule Request', 'preset4'); // For natural language scheduling
-            await this.ensureCategory(accessToken, 'Nexus: Review', 'preset5');
-            await this.ensureCategory(accessToken, 'Nexus: Completed', 'preset6');
-            await this.ensureCategory(accessToken, 'MSA: JAS', 'preset7');
-            await this.ensureCategory(accessToken, 'MSA: Project', 'preset8');
+            await this.ensureCategory(accessToken, 'WORK', 'preset1');
+            await this.ensureCategory(accessToken, 'SOCIAL', 'preset2');
+            await this.ensureCategory(accessToken, 'PLAY', 'preset3');
+            await this.ensureCategory(accessToken, 'Learn', 'preset4');
+            await this.ensureCategory(accessToken, 'Needs Intervention', 'preset5');
+            await this.ensureCategory(accessToken, 'Nexus: Analyst', 'preset6');
+            await this.ensureCategory(accessToken, 'Nexus: Architect', 'preset7');
+            await this.ensureCategory(accessToken, 'Nexus: Clerk', 'preset8');
+            await this.ensureCategory(accessToken, 'Nexus: Strategist', 'preset9');
+            await this.ensureCategory(accessToken, 'Nexus: Route M', 'preset11');
+            await this.ensureCategory(accessToken, 'Nexus: Reviewed', 'preset12');
 
             // 1.5 Create Focus Canvas Calendar
             await this.ensureCalendar(accessToken, 'Focus Canvas');
@@ -60,20 +62,30 @@ export class SetupService {
             await this.ensureMailFolder(accessToken, 'Architect', nexusId);
             await this.ensureMailFolder(accessToken, 'Clerk', nexusId);
             await this.ensureMailFolder(accessToken, 'Strategist', nexusId);
+            await this.ensureMailFolder(accessToken, 'PublicRelations', nexusId);
             await this.ensureMailFolder(accessToken, 'Completed', nexusId);
             await this.ensureMailFolder(accessToken, 'Quarantine', nexusId);
 
             // 2.5 Create System Folders
             await this.ensureMailFolder(accessToken, '_JAS_Pipeline');
+            await this.ensureMailFolder(accessToken, '_JAS_Scheduled');
             await this.ensureMailFolder(accessToken, '_Lazarus_Forge');
             await this.ensureMailFolder(accessToken, '_Brain_Ingest');
+            const needsInterventionId = await this.ensureMailFolder(accessToken, 'Needs Intervention', nexusId);
 
-            // 3. Create Search Folders for Workflows (Visible in Outlook)
-            await this.ensureSearchFolder(accessToken, 'MSA: Job Search', "categories/any(a:a eq 'MSA: JAS')");
-            await this.ensureSearchFolder(accessToken, 'MSA: Active Projects', "categories/any(a:a eq 'MSA: Project')");
-
+            // 3. Create Search Folders
+            // In Progress (<Persona>) search folders that dynamically query categories
+            const personas = ['Analyst', 'Architect', 'Clerk', 'OperationsGovernor', 'Strategist', 'PublicRelations'];
+            for (const persona of personas) {
+                await this.ensureSearchFolder(
+                    accessToken,
+                    `In Progress (${persona})`,
+                    `categories/any(a:a eq 'Nexus: ${persona}')`,
+                    [needsInterventionId]
+                );
+            }
+            
             // 4. Create Inbox Rules for Nexus Personas
-            const personas = ['Analyst', 'Architect', 'Clerk', 'Strategist'];
             for (const persona of personas) {
                 const folderId = await this.ensureMailFolder(accessToken, persona, nexusId);
                 // Rule 1: Subject based routing
@@ -215,19 +227,19 @@ export class SetupService {
     static async ensureSearchFolder(accessToken, displayName, filterQuery, sourceFolderIds = ['inbox']) {
         try {
             // Check if exists
-            const getRes = await fetch(`https://graph.microsoft.com/v1.0/me/mailFolders?$filter=displayName eq '${displayName}'`, {
+            const getRes = await fetch(`https://graph.microsoft.com/v1.0/me/mailFolders/searchfoldersview/childFolders?$filter=displayName eq '${displayName}'`, {
                 headers: { 'Authorization': `Bearer ${accessToken}` }
             });
             if (getRes.ok) {
                 const data = await getRes.json();
                 if (data.value && data.value.length > 0) {
-                    console.log(`[SetupService] Search folder '${displayName}' already exists.`);
+                    console.log(`[SetupService] Search folder '${displayName}' already exists in SearchFoldersView.`);
                     return data.value[0].id;
                 }
             }
 
             // Create
-            const postRes = await fetch('https://graph.microsoft.com/v1.0/me/mailFolders', {
+            const postRes = await fetch('https://graph.microsoft.com/v1.0/me/mailFolders/searchfoldersview/childFolders', {
                 method: 'POST',
                 headers: {
                     'Authorization': `Bearer ${accessToken}`,

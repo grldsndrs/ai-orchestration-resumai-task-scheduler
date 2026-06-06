@@ -183,7 +183,8 @@ export default function RagIngestionForm() {
                                             source: 'expertise',
                                             skillId: skillNode.skillId,
                                             title: skillNode.title,
-                                            contentHash: metadata?.contentHash
+                                            contentHash: metadata?.contentHash,
+                                            sourceType: metadata?.sourceType
                                         },
                                         embedding
                                     })

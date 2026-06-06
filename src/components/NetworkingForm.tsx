@@ -64,11 +64,7 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
             const res = actionType === 'field_response' 
                 ? await ai.performChatForensics(targetProfile)
                 : await ai.performNetworkingForensics(targetProfile);
-            if (res.instruction === 'DELEGATE_TO_CLIENT') {
-                alert('Quota exceeded or manual delegatation required.');
-            } else {
-                setForensics(res);
-            }
+            setForensics(res);
         } catch (e) {
             console.error('Networking AI Error:', e);
             alert('Failed to process forensics.');
@@ -83,11 +79,7 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
             const res = actionType === 'field_response'
                 ? await ai.performChatResponse(targetProfile, forensics, userContext)
                 : await ai.performNetworkingSpinDoctor(targetProfile, forensics, userContext, actionType);
-            if (res.instruction === 'DELEGATE_TO_CLIENT') {
-                alert('Quota exceeded or manual delegatation required.');
-            } else {
-                setResult(res);
-            }
+            setResult(res);
         } catch (e) {
             console.error('Networking AI Error:', e);
             alert('Failed to draft response.');

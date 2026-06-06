@@ -4,7 +4,7 @@ This guide walks you through creating your project in Azure DevOps, importing yo
 
 ## Phase 1: Create Project in Azure DevOps
 
-1.  **Log in** to your Azure DevOps organization: `https://dev.azure.com/grldsndrs/`
+1.  **Log in** to your Azure DevOps organization: `https://dev.azure.com/redacted-org/`
 2.  **Create Project**:
     -   Click **+ New Project** (top right).
     -   **Name**: `Resumai_Task_Scheduler` (or your preferred name).
@@ -20,13 +20,13 @@ Since you already have code on GitHub (or locally), we will push it to VSO.
 
 1.  **Get VSO Repo URL**:
     -   Go to **Repos** -> **Files**.
-    -   Copy the HTTPS clone URL (e.g., `https://grldsndrs.visualstudio.com/_git/Resumai_Task_Scheduler`).
+    -   Copy the HTTPS clone URL (e.g., `https://redacted-org.visualstudio.com/_git/Resumai_Task_Scheduler`).
 
 2.  **Configure Remotes & Force Push (Local Terminal)**:
     -   To avoid any "unrelated histories" errors, copy and paste this entire block into your local PowerShell terminal. It will set the remote and force-push your current code.
 
     ```powershell
-    $ORG_NAME = "grldsndrs"
+    $ORG_NAME = "redacted-org"
     $PROJECT_NAME = "Resumai_Task_Scheduler"
     $REPO_NAME = "Resumai_Task_Scheduler"
 

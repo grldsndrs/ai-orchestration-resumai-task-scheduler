@@ -41,4 +41,34 @@ To ensure resilience, respect rate limits, and provide a unified user experience
   - `DOCUMENT`: Used for prose, resumes, and PDFs. Focuses on explicit claims of experience and business outcomes.
   - `STACK_EXCHANGE`: Used for Q&A threads. Focuses on applied problem-solving and specific code snippets.
   - `REPOSITORY`: Used for code files and diffs (GitHub, Azure DevOps). Focuses on architectural decisions and raw coding capabilities.
+  - `EXTERNAL_INSPIRATION`: Used for third-party ideas, social media, and structural techniques. Strictly isolated to prevent hallucinating external concepts as the user's authentic skills.
 - **Dynamic Prompts:** `server/aiExecutor.js` dynamically alters the system prompt based on the `sourceType` to ensure the AI acts as the appropriate persona (e.g., Technical Recruiter vs. Senior Code Reviewer).
+
+### Git Storage Parameter Sanitization
+**Context:** When attempting to fetch files via the orchestrated `FETCH_GIT_FILE` protocol, AI models occasionally hallucinate compound paths (e.g. `lineage/expertise:skill-rag-pipeline-design.json`) by blending the branch lineage with the filename in the JSON parameter.
+**Hard Rules:**
+- **Sanitization Check**: The backend `gitStorageService` must strictly sanitize all inbound filename requests using `.split(':').pop()` (or equivalent strict trimming) prior to executing `grep` or `ls-tree`.
+- **Git Fast-Fail**: Unsanitized branch inclusion in target parameters natively breaks the `git show <tree-ish>:<path>` boundary string format, leading to "path does not exist" failures on valid files.
+
+## Unified RAG Hierarchy & No Hallucination Directive
+**Context:** The application synthesizes tailored Job Application Materials (Crystal Resumes). It is critical that output materials do not hallucinate non-existent experience.
+**Hard Rules:**
+- **No Hallucination:** If a claim in the Crystal Resume cannot be traced directly to a Silo (eRAG, Execution, Applied) within the Unified RAG, it MUST be explicitly flagged for the user as "Unverified" or excluded entirely.
+- **Unified Hierarchy:**
+  - `STACK_EXCHANGE` (Applied Knowledge)
+  - `REPOSITORY` (Execution/Code)
+  - `DOCUMENT` (eRAG/Prose)
+  - `NATIVE_DRILL` (Pedagogical User Loop)
+  - `EXTERNAL_INSPIRATION` (Technique mapping, MUST NOT be cited as authentic experience)
+
+## XML Manifest Integrity (v2.0)
+**Context:** Uses legacy XML manifests (`manifest.xml` for dev, `manifest.prod.xml` for prod). Be meticulous; manifest edits are highly cache-sensitive.
+**Hard Rules:**
+- **Mirror rule:** Any structural change/permission addition/version bump in `manifest.xml` MUST be applied identically to `manifest.prod.xml` (keep perfect structural sync; do not reorder elements).
+- **Absolute Localhost Ban (manifests):** You are STRICTLY FORBIDDEN from using `localhost` anywhere in `manifest.xml`. You MUST use `127.0.0.1` for all local URLs. `localhost` vs `127.0.0.1` mismatches cause fatal validation errors.
+- **Resource URI Domain Match:** All URLs in the `<Resources>` section MUST perfectly match the domain and subdomain of the `<Resource>` element under `<WebApplicationInfo>`. 
+  - **Dev Manifest (`manifest.xml`):** The App Resource MUST be `api://127.0.0.1:3000/...` (NEVER `api://localhost:`). 
+  - **Prod Manifest (`manifest.prod.xml`):** The App Resource MUST use the production domain consistently across all nodes.
+- **Version bump:** Every manifest edit MUST increment `<Version>` (cache prevention).
+- **HTTPS only:** All URLs in `<AppDomains>`, `<SourceLocation>`, `<bt:Url>`, and `<bt:Image>` must be absolute `https://` URLs.
+- **Validation (required):** Always validate manifests after modifying using `npx -y office-addin-manifest validate manifest.xml` and `npx -y office-addin-manifest validate -p manifest.prod.xml`.
