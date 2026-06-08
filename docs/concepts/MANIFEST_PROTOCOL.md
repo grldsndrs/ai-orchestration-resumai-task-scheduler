@@ -20,7 +20,7 @@ The application uses the **Unified Manifest for Microsoft 365 (JSON)** to achiev
   {
     "entityId": "commandCenter",
     "name": "Command Center",
-    "contentUrl": "https://REDACTED_LOCAL_URL/index.html",
+    "contentUrl": "https://127.0.0.1:3000/index.html",
     "scopes": ["personal"],
     "context": ["personalTab"]
   }
@@ -28,7 +28,7 @@ The application uses the **Unified Manifest for Microsoft 365 (JSON)** to achiev
 ```
 
 ### 2. Origin Equality and Loopback Shield
-**Rule:** All URLs (`contentUrl`, `websiteUrl`, `icons`) must be absolute and identical. For local dev, use `https://REDACTED_LOCAL_URL`.
+**Rule:** All URLs (`contentUrl`, `websiteUrl`, `icons`) must be absolute and identical. For local dev, use `https://127.0.0.1:3000`.
 **Enforcement:** Fail validation if any mismatch exists.
 
 ### 3. Cache-Busting Policy

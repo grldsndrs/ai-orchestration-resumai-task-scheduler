@@ -47,8 +47,8 @@ try {
 
 
 
-console.log(`[Server] 🔐 API_KEY Present: ${process.env.API_KEY ? 'Yes (Loaded)' : 'NO (Gemini Disabled)'}`);
-console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
+console.log(`[Server] 🔐 API_KEY Present: ${!!process.env.API_KEY ? 'Yes (Loaded)' : 'NO (Gemini Disabled)'}`);
+console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${!!process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
 console.log(`[Server] 🚀 STARTUP: v13.7.6-PATCH-1 (Fixing GitHub Models Routing & Quota)`);
 
 const app = express();

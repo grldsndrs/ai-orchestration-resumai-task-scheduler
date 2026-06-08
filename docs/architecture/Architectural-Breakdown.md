@@ -50,10 +50,9 @@ Implements Microsoft Graph API integration via secure OAuth PKCE exchanges to bi
 
 The following sequence details how the robust agentic context is built via the two-phase pipeline pattern.
 
-### Multi-Agent Workflow: Two-Phase RAG and Delegation
-
 ```mermaid
 sequenceDiagram
+    title Multi-Agent Workflow: Two-Phase RAG and Delegation
 
     participant User
     participant Frontend as Frontend (Taskpane)

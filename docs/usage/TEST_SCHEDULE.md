@@ -50,7 +50,7 @@ This document outlines the testing schedule required to validate the end-to-end 
 **Goal:** Ensure the React frontend accurately reflects the federated state of the system when loaded inside Outlook.
 
 *   [ ] **Test 5.1: Local Manifest Sideloading**
-    *   *Action:* Sideload `manifest.xml` into Outlook Desktop/Web and verify the taskpane loads correctly pointing to `https://REDACTED_LOCAL_URL`.
+    *   *Action:* Sideload `manifest.xml` into Outlook Desktop/Web and verify the taskpane loads correctly pointing to `https://127.0.0.1:3000`.
 *   [ ] **Test 5.2: Production Manifest Validation**
     *   *Action:* Run `npx office-addin-manifest validate -p manifest.prod.xml` and ensure it passes all schema checks.
 *   [ ] **Test 5.3: VSO Data Rendering**

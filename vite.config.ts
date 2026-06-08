@@ -35,8 +35,8 @@ export default defineConfig(({ mode }) => {
   }
 
   // 3. SSL Configuration
-  const certPath = path.resolve(os.homedir(), '.office-addin-dev-certs/localhost.crt');
-  const keyPath = path.resolve(os.homedir(), '.office-addin-dev-certs/localhost.key');
+  const certPath = path.resolve(os.homedir(), '.office-addin-dev-certs/internal-host.example.com.crt');
+  const keyPath = path.resolve(os.homedir(), '.office-addin-dev-certs/internal-host.example.com.key');
 
   let httpsConfig;
 
@@ -68,7 +68,7 @@ export default defineConfig(({ mode }) => {
   const isAiStudio = !isProduction && (process.env.DISABLE_HMR === 'true' || (process.env.APP_URL && process.env.APP_URL.includes('.run.app')));
 
   const sharedPort = isProduction ? (process.env.PORT || 8080) : 3000; 
-  const host = isProduction || isAiStudio ? '0.0.0.0' : '127.0.0.1';
+  const host = isProduction || isAiStudio ? '0.0.0.0' : 'internal-host.example.com';
   
   // Disable HTTPS in AI Studio preview to allow the proxy to route traffic
   if (isAiStudio) {
@@ -78,7 +78,7 @@ export default defineConfig(({ mode }) => {
   
   const commonProxy = {
     '/api': {
-      target: isProduction ? `http://127.0.0.1:${process.env.PORT || 8080}` : 'http://127.0.0.1:3000', 
+      target: isProduction ? `http://internal-host.example.com:${process.env.PORT || 8080}` : 'http://internal-host.example.com', 
       changeOrigin: true,
       secure: false,
     }

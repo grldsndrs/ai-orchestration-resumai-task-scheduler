@@ -6,9 +6,9 @@ pool:
 
 variables:
   # ⚠️ ACTION REQUIRED: Ensure this service connection exists in ADO
-  azureSubscriptionConnection: 'arm-resumai-task-scheduler-v4'
-  webAppName: 'app-resumay-prod-resum-ai-task-scheduler'
-  resourceGroupName: 'rg-resumay-production'
+  azureSubscriptionConnection: 'REDACTED_SECRET'
+  webAppName: 'internal-host.example.com'
+  resourceGroupName: 'REDACTED_SECRET'
 
 stages:
 - stage: Build

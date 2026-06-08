@@ -137,7 +137,7 @@ const adoService = new AdoService(
 );
 
 console.log(`[Server] 🔐 API_KEY Present: ${!!process.env.API_KEY || !!process.env.GEMINI_API_KEY ? 'Yes (Loaded)' : 'NO (Gemini Disabled)'}`);
-console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
+console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${!!process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
 console.log(`[Server] 🚀 STARTUP: v13.8.1 (Term Cleanup & Local Resiliency)`);
 console.log(`[Server] 📦 STORAGE: ${process.env.AzureWebJobsStorage ? 'Azure Cloud' : 'Azurite/Local Fallback'}`);
 
@@ -158,16 +158,16 @@ console.log(`[Server] DEBUG: NODE_ENV=${process.env.NODE_ENV}, WEBSITE_SITE_NAME
 // Cloud providers inject PORT; local dev strictly uses 3000
 const port = isProduction ? (process.env.PORT || 8080) : 3000;
 
-// Cloud providers require 0.0.0.0 for load balancers; local dev strictly uses 127.0.0.1
+// Cloud providers require 0.0.0.0 for load balancers; local dev strictly uses internal-host.example.com
 // Exception: AI Studio preview requires 0.0.0.0 to route traffic
-const host = isProduction || isAiStudio ? '0.0.0.0' : '127.0.0.1';
+const host = isProduction || isAiStudio ? '0.0.0.0' : 'internal-host.example.com';
 
 console.log(`[Server] Running in ${isProduction ? 'Production' : 'Development'} mode`);
 if (isAiStudio) console.log(`[Server] 🐘 Quota Elephant Protocol: AI Studio preview routing detected, binding to 0.0.0.0`);
 console.log(`[Server] Binding to: ${host} on port ${port}`);
 
-const certPath = path.resolve(os.homedir(), '.office-addin-dev-certs/localhost.crt');
-const keyPath = path.resolve(os.homedir(), '.office-addin-dev-certs/localhost.key');
+const certPath = path.resolve(os.homedir(), '.office-addin-dev-certs/internal-host.example.com.crt');
+const keyPath = path.resolve(os.homedir(), '.office-addin-dev-certs/internal-host.example.com.key');
 
 let httpServer;
 try {
@@ -192,18 +192,18 @@ try {
 
 app.use(cors({
   origin: [
-    'http://127.0.0.1:5173', 
-    'http://127.0.0.1:3000', 
-    'https://127.0.0.1:3000',
-    'https://localhost:3000',
-    'http://localhost:3000',
-    'https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net',
+    'http://internal-host.example.com', 
+    'http://internal-host.example.com', 
+    'https://internal-host.example.com',
+    'https://internal-host.example.com',
+    'http://internal-host.example.com',
+    'https://internal-host.example.com',
     'https://outlook.office.com',
     'https://outlook.office365.com',
     'https://appsforoffice.microsoft.com',
     'https://outlook.live.com',
-    'https://localhost',
-    'http://localhost'
+    'https://internal-host.example.com',
+    'http://internal-host.example.com'
   ],
   credentials: true,
   methods: ['GET', 'POST', 'OPTIONS']
@@ -216,8 +216,8 @@ app.use((req, res, next) => {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '-1');
 
-    // Hard Rule: Content-Security-Policy: frame-ancestors 'self' https://outlook.office.com https://outlook.office365.com https://appsforoffice.microsoft.com https://outlook.live.com https://localhost http://localhost https://127.0.0.1 http://127.0.0.1;
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://outlook.office.com https://outlook.office365.com https://appsforoffice.microsoft.com https://outlook.live.com https://localhost http://localhost https://127.0.0.1 http://127.0.0.1;");
+    // Hard Rule: Content-Security-Policy: frame-ancestors 'self' https://outlook.office.com https://outlook.office365.com https://appsforoffice.microsoft.com https://outlook.live.com https://internal-host.example.com http://internal-host.example.com https://internal-host.example.com http://internal-host.example.com;
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://outlook.office.com https://outlook.office365.com https://appsforoffice.microsoft.com https://outlook.live.com https://internal-host.example.com http://internal-host.example.com https://internal-host.example.com http://internal-host.example.com;");
     
     // RUNIT: Remove X-Frame-Options to avoid blocking the add-in (CSP frame-ancestors is the modern standard)
     res.removeHeader('X-Frame-Options'); 
@@ -247,7 +247,7 @@ app.get('/commands.html', (req, res) => {
 });
 
 // --- Split-Screen Bridge Context Sync ---
-const CHAT_SESSION_FILE = process.env.WEBSITE_SITE_NAME
+const CHAT_SESSION_FILE = !!process.env.WEBSITE_SITE_NAME
     ? '/home/data/chat-session.json'
     : path.join(process.cwd(), 'chat-session.json');
 
@@ -330,7 +330,7 @@ app.post('/api/context/session', (req, res) => {
 import { SurveyService } from './surveyService.js';
 
 // --- Survey Session State ---
-const SURVEY_SESSION_FILE = process.env.WEBSITE_SITE_NAME
+const SURVEY_SESSION_FILE = !!process.env.WEBSITE_SITE_NAME
     ? '/home/data/survey-session.json'
     : path.join(process.cwd(), 'survey-session.json');
 
@@ -502,8 +502,8 @@ app.post('/api/worker/trigger', async (req, res) => {
         // Start the worker polling in local dev if not already running
         // This simulates the worker environment picking up the queue messages
         if ((!process.env.WEBSITE_SITE_NAME || isAiStudio) && typeof global.workerStarted === 'undefined') {
-            const { default: workerService } = await import('./workerService.js');
             global.workerStarted = true;
+            const { default: workerService } = await import('./workerService.js');
             workerService.startPolling(bootstrapToken).catch(e => {
                 console.error('[Server] Worker polling failed to start:', e.message);
                 delete global.workerStarted;
@@ -525,13 +525,12 @@ app.post('/api/worker/start', async (req, res) => {
     // In Azure, the WebJob handles polling. We only start it in-process for local development or AI studio.
     if (!process.env.WEBSITE_SITE_NAME || isAiStudio) {
         if (typeof global.workerStarted === 'undefined') {
+            global.workerStarted = true;
             console.log('[Server] Starting embedded worker polling (Local Dev Mode)...');
             try {
                 // Determine if token is valid immediately. If it's a legacy OBO MSA token, this throws,
                 // and we return 401 instantly rather than swallowing it in the background loop.
                 const realToken = await GraphUtility.getGraphToken(bootstrapToken);
-
-                global.workerStarted = true;
                 
                 await workerService.startPolling(bootstrapToken);
                 schedulerDaemon.startPolling(bootstrapToken);
@@ -595,7 +594,7 @@ app.post('/api/worker/start', async (req, res) => {
     res.json({ status: 'Worker started or delegated to WebJob' });
 });
 
-const ACTIVITY_LOG_FILE = process.env.WEBSITE_SITE_NAME
+const ACTIVITY_LOG_FILE = !!process.env.WEBSITE_SITE_NAME
     ? '/home/data/activity-log.json'
     : path.join(process.cwd(), 'activity-log.json');
 
@@ -823,7 +822,7 @@ const agentTools = {
     }
   },
   scan_vso: async () => {
-    const organization = process.env.VSO_ORG || 'redacted-org';
+    const organization = process.env.VSO_ORG || 'grldsndrs';
     const pat = process.env.VSO_KEY;
     if (!pat) return JSON.stringify({ error: "MISSING_VSO_KEY", details: "Agent cannot see VSO repos." });
     
@@ -2958,7 +2957,7 @@ app.post('/api/rag/query', async (req, res) => {
 
 // 1.6 Ingest Azure DevOps (VSO)
 app.post('/api/vso/ingest', async (req, res) => {
-  const organization = req.body.organization || process.env.VSO_ORG || 'redacted-org';
+  const organization = req.body.organization || process.env.VSO_ORG || 'grldsndrs';
   const pat = req.body.pat || process.env.VSO_KEY;
   if (!organization || !pat) return res.status(400).json({ error: "Missing organization or PAT (VSO_KEY in .env)" });
 
@@ -3086,9 +3085,14 @@ app.post('/api/vso/ingest', async (req, res) => {
 
                 const id = `vso_file_${repo.id}_${file.objectId}`;
                 const metadata = { source: 'vso', type: 'code', repo: repo.name, path: file.path, ext };
-                gitStorageService.storeComponent('vso', id, { text: content, metadata });
-                sendMsg({ type: 'chunk', chunk: { id, text: content, metadata } });
-                processedFiles++;
+                const commitHash = gitStorageService.storeComponent('vso', id, { text: content, metadata });
+                
+                if (commitHash !== null) {
+                    sendMsg({ type: 'chunk', chunk: { id, text: content, metadata } });
+                    processedFiles++;
+                } else {
+                    sendMsg({ type: 'progress', message: `Skipped (No Changes): ${file.path}` });
+                }
               }
               
               // Small delay between files to prevent ECONNRESET / rate limits
@@ -3204,9 +3208,15 @@ app.post('/api/github/ingest', async (req, res) => {
 
               const id = `github_file_${repo.id}_${file.sha}`;
               const metadata = { source: 'github', type: 'code', repo: repo.full_name, path: file.path, ext };
-              gitStorageService.storeComponent('github', id, { text: content, metadata });
-              sendMsg({ type: 'chunk', chunk: { id, text: content, metadata } });
-              processedFiles++;
+              const commitHash = gitStorageService.storeComponent('github', id, { text: content, metadata });
+              
+              if (commitHash !== null) {
+                  sendMsg({ type: 'chunk', chunk: { id, text: content, metadata } });
+                  processedFiles++;
+              } else {
+                  // No changes, skip sending to frontend avoiding AI quota burn
+                  sendMsg({ type: 'progress', message: `Skipped (No Changes): ${file.path}` });
+              }
             }
             
             // Rate limit prevention
@@ -3270,7 +3280,7 @@ if (isProduction || process.env.VITE_FALLBACK === 'true' || !fs.existsSync(path.
 }
 
 httpServer.listen(port, host, () => {
-  console.log(`Server running on http://localhost:${port}`);
+  console.log(`Server running on http://internal-host.example.com:${port}`);
   console.log(`[Server] Executor Online at http://${host}:${port}`);
   console.log(`[Server] Mode: CLOUD HOSTING`);
   console.log(`[Server] Accounting System: ENABLED`);

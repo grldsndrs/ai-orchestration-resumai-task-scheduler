@@ -24,36 +24,36 @@ Constraint: STRICT CANONICAL BUS. 96 Slots. No Overlaps.`;
 // === AGENT IDENTITY CONFIGURATION ===
 // Change these constants to rename your AI Personas across the entire system.
 export const AGENT_ALIASES_CONFIG = {
-    PRIMARY:    'redacted@example.com',        // The Human User
-    STRATEGIST: 'strategist@internal-host.example.com', // Route A (Gemini Pro) - Deep Reasoning
-    ANALYST:    'analyst@internal-host.example.com',    // Route B (Gemini Flash) - High Volume/Speed
-    ARCHITECT:  'architect@internal-host.example.com',  // Route C (GitHub Models) - Code/Technical
-    CLERK:      'clerk@internal-host.example.com'       // Route D (Local) - Admin/File Sys
+    PRIMARY:    'grldsndrs@outlook.com',        // The Human User
+    STRATEGIST: 'nexus.strategist@outlook.com', // Route A (Gemini Pro) - Deep Reasoning
+    ANALYST:    'nexus.analyst@outlook.com',    // Route B (Gemini Flash) - High Volume/Speed
+    ARCHITECT:  'nexus.architect@outlook.com',  // Route C (GitHub Models) - Code/Technical
+    CLERK:      'nexus.clerk@outlook.com'       // Route D (Local) - Admin/File Sys
 };
 
 // FULL PERSONA OBJECTS
 export const AGENT_ALIASES = {
     STRATEGIST: {
         role: 'STRATEGIST',
-        alias: 'strategist@internal-host.example.com',
+        alias: 'nexus.strategist@outlook.com',
         route: 'ROUTE_A',
         name: 'The Strategist'
     },
     ANALYST: {
         role: 'ANALYST',
-        alias: 'analyst@internal-host.example.com',
+        alias: 'nexus.analyst@outlook.com',
         route: 'ROUTE_B',
         name: 'The Analyst'
     },
     ARCHITECT: {
         role: 'ARCHITECT',
-        alias: 'architect@internal-host.example.com',
+        alias: 'nexus.architect@outlook.com',
         route: 'ROUTE_C',
         name: 'The Architect'
     },
     CLERK: {
         role: 'CLERK',
-        alias: 'clerk@internal-host.example.com',
+        alias: 'nexus.clerk@outlook.com',
         route: 'ROUTE_D',
         name: 'The Clerk'
     }

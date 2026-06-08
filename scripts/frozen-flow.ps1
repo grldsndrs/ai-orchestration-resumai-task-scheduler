@@ -33,7 +33,7 @@ function Global:Execute-Frozen-Flow {
         $beforeMerge = git rev-parse HEAD
         
         # Bulletproof Remote Setup
-        $remoteUrl = "https://github.com/redacted-org/ai-studio-sync-v4.git"
+        $remoteUrl = "https://github.com/grldsndrs/ai-studio-sync-v4.git"
         if (git remote | Select-String "^ai-studio$") {
             git remote set-url ai-studio $remoteUrl
         } else {

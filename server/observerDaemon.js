@@ -4,8 +4,14 @@ import { GraphUtility } from './graphUtility.js';
 export class ObserverDaemon {
     static deltaLinks = new Map(); // siloId -> deltaLink
     static activeBootstrapToken = null;
+    static pollingInterval = null;
 
     static async startPolling(bootstrapToken, intervalMs = 30000) {
+        if (this.pollingInterval) {
+            clearInterval(this.pollingInterval);
+            this.pollingInterval = null;
+        }
+
         if (!bootstrapToken) {
             console.error("[ObserverDaemon] No token provided. Cannot start polling.");
             return;
@@ -39,7 +45,7 @@ export class ObserverDaemon {
             }
         }
 
-        setInterval(async () => {
+        this.pollingInterval = setInterval(async () => {
             let loopAccessToken;
             try {
                 loopAccessToken = await GraphUtility.getGraphToken(this.activeBootstrapToken);

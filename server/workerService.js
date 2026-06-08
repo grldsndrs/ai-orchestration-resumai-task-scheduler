@@ -80,14 +80,14 @@ class WorkerService {
     stopPolling() {
         this.isRunning = false;
         if (this.pollingInterval) {
-            clearInterval(this.pollingInterval);
+            clearTimeout(this.pollingInterval);
             this.pollingInterval = null;
             console.log("[WorkerService] Polling stopped.");
         }
     }
 
     async startPolling(bootstrapToken) {
-        if (this.pollingInterval) clearInterval(this.pollingInterval);
+        if (this.pollingInterval) clearTimeout(this.pollingInterval);
         console.log("[WorkerService] Starting background polling for Azure Storage Queue messages...");
         
         this.activeBootstrapToken = bootstrapToken;
@@ -151,9 +151,17 @@ class WorkerService {
                          this.pollingInterval = setTimeout(pollLoop, 30000);
                          return;
                      }
-                     const tokenToUse = await GraphUtility.getGraphToken(this.activeBootstrapToken);
-                     if (tokenToUse) {
-                         await this.pollAllFolders(tokenToUse);
+                     try {
+                         const tokenToUse = await GraphUtility.getGraphToken(this.activeBootstrapToken);
+                         if (tokenToUse) {
+                             await this.pollAllFolders(tokenToUse);
+                         }
+                     } catch (fallbackErr) {
+                         if (fallbackErr.message && fallbackErr.message.includes('OBO_INCOMPATIBLE_MSA_TOKEN')) {
+                             console.warn("[WorkerService] Fallback token check skipped: MSA tokens unsupported by OBO.");
+                         } else {
+                             console.error(`[WorkerService] Fallback polling error: ${fallbackErr.message}`);
+                         }
                      }
                      this.pollingInterval = setTimeout(pollLoop, 30000);
                      return;
@@ -948,14 +956,15 @@ class WorkerService {
                         else if (actionData.action === 'FETCH_LIBRARY_CONTEXT') {
                             const ask = actionData.askProps || {};
                             const queryStr = `${ask.technologyStack || ''} ${ask.searchKeywords || ''} ${ask.desiredDocType || ''}`.trim();
+                            const requestingPersona = ask.requestedPersona || persona;
                             
-                            console.log(`[WorkerService] ${persona} fetching Library recipes via ASK protocol for: ${queryStr}`);
+                            console.log(`[WorkerService] ${persona} (originating) fetching Library recipes (acting as ${requestingPersona}) via ASK protocol for: ${queryStr}`);
                             try {
                                 const { executeAiRequest } = await import('./aiExecutor.js');
                                 const dbModule = await import('./db.js');
                                 const embedResponse = await executeAiRequest({
                                     type: 'EMBEDDING',
-                                    payload: { lowLatency: queryStr || "reference recipes" },
+                                    payload: { lowLatency: `Find concepts relevant for a ${requestingPersona} assessing ${queryStr}` || "reference recipes" },
                                     config: { taskType: 'RETRIEVAL_QUERY' }
                                 });
                                 
@@ -967,10 +976,10 @@ class WorkerService {
                                     const results = await dbModule.queryVectors(embedResponse.result, 10, filterProps);
                                     if (results && results.length > 0) {
                                         let contextStr = results.map(r => `Result Score: ${r.score}\nContent: ${r.text}`).join('\n\n---\n\n');
-                                        aiOutput += `\n\n✅ **System Notice (Library Retrieval):** Found ${results.length} relevant recipes/patterns for [${ask.technologyStack} | ${ask.contextId}].\n\n### Library Results\n\`\`\`\n${contextStr.substring(0, 40000)}\n\`\`\``;
+                                        aiOutput += `\n\n✅ **System Notice (Library Retrieval [Librarian acting as ${requestingPersona}]):** Found ${results.length} relevant recipes/patterns for [${ask.technologyStack} | ${ask.contextId}].\n\n### Library Results\n\`\`\`\n${contextStr.substring(0, 40000)}\n\`\`\``;
                                         isComplete = false; // Let AI process on next tick
                                     } else {
-                                        aiOutput += `\n\n❌ **System Notice (Library Retrieval):** No relevant recipes found in the Library silo for [${ask.technologyStack} | ${ask.contextId}]. Proceed with structural components or use standard capabilities.`;
+                                        aiOutput += `\n\n❌ **System Notice (Library Retrieval [Librarian acting as ${requestingPersona}]):** No relevant recipes found in the Library silo for [${ask.technologyStack} | ${ask.contextId}]. Proceed with structural components or use standard capabilities.`;
                                     }
                                 } else {
                                      aiOutput += `\n\n❌ **System Notice (Library Retrieval Error):** Failed to generate query embedding.`;

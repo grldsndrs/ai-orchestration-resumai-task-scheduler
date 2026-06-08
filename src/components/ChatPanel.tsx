@@ -566,7 +566,33 @@ ${fallbackPrompt}
                             ? 'bg-slate-800 text-slate-200 rounded-tr-none' 
                             : 'bg-slate-900 border border-slate-800 text-slate-300 rounded-tl-none'
                         }`}>
-                            <MarkdownRenderer content={msg.text} />
+                            {msg.role !== 'user' && msg.text.match(/(?:^|\n)(BTW:.*?)(?:\n|$)/) ? (
+                                <>
+                                    <MarkdownRenderer content={msg.text.replace(/(?:^|\n)BTW:.*?(?:\n|$)/g, '\n').replace(/\[(PENDING_BACKEND|EXECUTING)\]/g, '')} />
+                                    {Array.from(msg.text.matchAll(/(?:^|\n)(BTW:.*?)(?:\n|$)/g)).map((match, idx) => (
+                                        <div key={`btw-${idx}`} className="mt-3 px-3 py-2 bg-indigo-950/40 border-l-2 border-indigo-500 rounded-r shadow-sm text-indigo-300 text-xs italic">
+                                            {match[1].replace('BTW:', '').trim()}
+                                        </div>
+                                    ))}
+                                    {Array.from(msg.text.matchAll(/\[(PENDING_BACKEND|EXECUTING)\]/g)).map((match, idx) => (
+                                        <div key={`state-${idx}`} className="mt-2 inline-flex items-center gap-1.5 px-2 py-1 bg-amber-900/30 border border-amber-500/50 rounded text-[10px] font-bold text-amber-500 uppercase">
+                                            <RefreshCw size={10} className="animate-spin" />
+                                            {match[1].replace('_', ' ')}
+                                        </div>
+                                    ))}
+                                </>
+                            ) : (
+                                <>
+                                    <MarkdownRenderer content={msg.text.replace(/\[(PENDING_BACKEND|EXECUTING)\]/g, '')} />
+                                    {Array.from(msg.text.matchAll(/\[(PENDING_BACKEND|EXECUTING)\]/g)).map((match, idx) => (
+                                        <div key={`state-${idx}`} className="mt-2 inline-flex items-center gap-1.5 px-2 py-1 bg-amber-900/30 border border-amber-500/50 rounded text-[10px] font-bold text-amber-500 uppercase">
+                                            <RefreshCw size={10} className="animate-spin" />
+                                            {match[1].replace('_', ' ')}
+                                        </div>
+                                    ))}
+                                </>
+                            )}
+                            
                             {msg.visualizations && msg.visualizations.length > 0 && (
                                 <div className="mt-4 flex flex-col gap-4 w-[650px] max-w-[90vw]">
                                     {msg.visualizations.map((viz, vIdx) => (

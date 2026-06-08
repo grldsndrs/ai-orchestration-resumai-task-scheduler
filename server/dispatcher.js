@@ -114,6 +114,36 @@ let STATE = {
         M: DEFAULT_CONSTRAINTS.M.start
     },
 
+    /** @type {Record<string, number>} Current TPM Limits (Adaptive) */
+    adaptiveTpmLimits: {
+        A: DEFAULT_CONSTRAINTS.A.tpm,
+        B: DEFAULT_CONSTRAINTS.B.tpm,
+        C: DEFAULT_CONSTRAINTS.C.tpm,
+        D: DEFAULT_CONSTRAINTS.D.tpm,
+        E: DEFAULT_CONSTRAINTS.E.tpm,
+        M: DEFAULT_CONSTRAINTS.M.tpm
+    },
+
+    /** @type {Record<string, number>} Current Timeout Multipliers/Values */
+    adaptiveTimeouts: {
+        A: 300000,
+        B: 150000,
+        C: 150000,
+        D: 150000,
+        E: 150000,
+        M: 150000
+    },
+
+    /** @type {Record<string, number>} Current Token Heuristic Padding */
+    adaptivePadding: {
+        A: 0.5,
+        B: 0.5,
+        C: 0.5,
+        D: 0.5,
+        E: 0.5,
+        M: 0.5
+    },
+
     /** @type {string} Active Model Phase (preview, latest, stable) */
     activePhase: 'preview',
 
@@ -299,6 +329,19 @@ async function optimizeQuotas(forceAudit = false) {
                             },
                             required: ["subject", "content"]
                         }
+                    },
+                    {
+                        name: 'FETCH_LIBRARY_CONTEXT',
+                        description: 'Fetch strategy guidance from the Library silo when encountering anomalous 429 thrashing or queue flooding.',
+                        parameters: {
+                            type: "object",
+                            properties: {
+                                technologyStack: { type: "string", description: "The technology stack or system component (e.g., 'QuotaManager', 'Dispatcher')" },
+                                failureMode: { type: "string", description: "The failure mode or symptom (e.g., '429 Thrashing', 'Queue Flooding')" },
+                                keywordQuery: { type: "string", description: "Specific keywords to search for." }
+                            },
+                            required: ["technologyStack", "failureMode", "keywordQuery"]
+                        }
                     }
                 ]
             }];
@@ -410,6 +453,32 @@ async function optimizeQuotas(forceAudit = false) {
                                 console.error('[Dispatcher] Error filing report to disk:', e);
                                 docsText = JSON.stringify({ status: "ERROR", message: e.message });
                             }
+                        } else if (tc.function.name === 'FETCH_LIBRARY_CONTEXT') {
+                            const { technologyStack, failureMode, keywordQuery } = args;
+                            const queryStr = `${technologyStack || ''} ${failureMode || ''} ${keywordQuery || ''}`.trim();
+                            console.log(`[Dispatcher] 📚 Fetching Library recipes via ASK protocol for: ${queryStr}`);
+                            try {
+                                const embedResponse = await ai.models.embedContent({
+                                    model: getEmbeddingModelName(),
+                                    contents: queryStr || "429 thrashing fallback strategies"
+                                });
+                                
+                                if (embedResponse && embedResponse.embeddings && embedResponse.embeddings[0]) {
+                                    const filterProps = { 'metadata.sourceType': 'INTERNAL_LIBRARY' };
+                                    const results = await db.queryVectors(embedResponse.embeddings[0].values, 5, filterProps);
+                                    if (results && results.length > 0) {
+                                        let contextStr = results.map(r => `Score: ${r.score}\nContent: ${r.text}`).join('\n\n---\n\n');
+                                        docsText = JSON.stringify({ status: "SUCCESS", results: contextStr });
+                                    } else {
+                                        docsText = JSON.stringify({ status: "SUCCESS", message: "No relevant strategies found in the Library silo. Proceed with current knowledge." });
+                                    }
+                                } else {
+                                     docsText = JSON.stringify({ status: "ERROR", message: "Failed to generate query embedding" });
+                                }
+                            } catch (e) {
+                                console.error('[Dispatcher] Error fetching library context:', e);
+                                docsText = JSON.stringify({ status: "ERROR", message: e.message });
+                            }
                         }
 
                         // Append tool result
@@ -477,6 +546,32 @@ async function optimizeQuotas(forceAudit = false) {
                             console.error('[Dispatcher] Error filing report to disk:', e);
                             results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "ERROR", message: e.message } } });
                         }
+                    } else if (call.name === 'FETCH_LIBRARY_CONTEXT') {
+                        const { technologyStack, failureMode, keywordQuery } = call.args;
+                        const queryStr = `${technologyStack || ''} ${failureMode || ''} ${keywordQuery || ''}`.trim();
+                        console.log(`[Dispatcher] 📚 Fetching Library recipes via ASK protocol for: ${queryStr}`);
+                        try {
+                            const embedResponse = await ai.models.embedContent({
+                                model: getEmbeddingModelName(),
+                                contents: queryStr || "429 thrashing fallback strategies"
+                            });
+                            
+                            if (embedResponse && embedResponse.embeddings && embedResponse.embeddings[0]) {
+                                const filterProps = { 'metadata.sourceType': 'INTERNAL_LIBRARY' };
+                                const vResults = await db.queryVectors(embedResponse.embeddings[0].values, 5, filterProps);
+                                if (vResults && vResults.length > 0) {
+                                    let contextStr = vResults.map(r => `Score: ${r.score}\nContent: ${r.text}`).join('\n\n---\n\n');
+                                    results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "SUCCESS", results: contextStr } } });
+                                } else {
+                                    results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "SUCCESS", message: "No relevant strategies found in the Library silo. Proceed with current knowledge." } } });
+                                }
+                            } else {
+                                 results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "ERROR", message: "Failed to generate query embedding" } } });
+                            }
+                        } catch (e) {
+                            console.error('[Dispatcher] Error fetching library context under Gemini fallback:', e);
+                            results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "ERROR", message: e.message } } });
+                        }
                     }
                 }
 
@@ -508,13 +603,47 @@ async function optimizeQuotas(forceAudit = false) {
                 }
             }
             for (const route of ['A', 'B', 'C', 'D', 'E']) {
-                if (optimizations[route] !== undefined) {
+                if (optimizations.adaptiveLimits && optimizations.adaptiveLimits[route] !== undefined) {
+                    const newLimit = parseInt(optimizations.adaptiveLimits[route], 10);
+                    const min = STATE.constraints[route].min;
+                    const max = STATE.constraints[route].max;
+                    
+                    if (!isNaN(newLimit) && newLimit >= min && newLimit <= max) {
+                        STATE.adaptiveLimits[route] = newLimit;
+                        changesMade = true;
+                    }
+                } else if (optimizations[route] !== undefined) {
+                    // Fallback to older schema format where limits were at the top level
                     const newLimit = parseInt(optimizations[route], 10);
                     const min = STATE.constraints[route].min;
                     const max = STATE.constraints[route].max;
                     
                     if (!isNaN(newLimit) && newLimit >= min && newLimit <= max) {
                         STATE.adaptiveLimits[route] = newLimit;
+                        changesMade = true;
+                    }
+                }
+                
+                if (optimizations.adaptiveTpmLimits && optimizations.adaptiveTpmLimits[route] !== undefined) {
+                    const newTpmLimit = parseInt(optimizations.adaptiveTpmLimits[route], 10);
+                    if (!isNaN(newTpmLimit) && newTpmLimit > 0) {
+                        STATE.adaptiveTpmLimits[route] = newTpmLimit;
+                        changesMade = true;
+                    }
+                }
+                
+                if (optimizations.adaptiveTimeouts && optimizations.adaptiveTimeouts[route] !== undefined) {
+                    const newTimeout = parseInt(optimizations.adaptiveTimeouts[route], 10);
+                    if (!isNaN(newTimeout) && newTimeout >= 60000) {
+                        STATE.adaptiveTimeouts[route] = newTimeout;
+                        changesMade = true;
+                    }
+                }
+                
+                if (optimizations.adaptivePadding && optimizations.adaptivePadding[route] !== undefined) {
+                    const newPadding = parseFloat(optimizations.adaptivePadding[route]);
+                    if (!isNaN(newPadding) && newPadding > 0 && newPadding <= 2.0) {
+                        STATE.adaptivePadding[route] = newPadding;
                         changesMade = true;
                     }
                 }
@@ -673,7 +802,13 @@ export function dispatch(envelope) {
             // We removed the hard skip for Route C so aiExecutor can chunk it
             const routeConstraints = STATE.constraints[route] || DEFAULT_CONSTRAINTS[route];
             // Ensure we check DEFAULT_CONSTRAINTS as well in case disk state is old
-            const tokenCap = routeConstraints.tpm || DEFAULT_CONSTRAINTS[route]?.tpm || 100000; 
+            let tokenCap = routeConstraints.tpm || DEFAULT_CONSTRAINTS[route]?.tpm || 100000; 
+            
+            // Override with adaptiveTpmLimits if Quota Architect set it
+            if (STATE.adaptiveTpmLimits && typeof STATE.adaptiveTpmLimits[route] === 'number') {
+                tokenCap = STATE.adaptiveTpmLimits[route];
+            }
+
             const currentTpm = STATE.tpm ? (STATE.tpm[route] || 0) : 0;
             if (currentTpm + estimatedTokens > tokenCap) {
                 console.warn(`[Dispatcher] 🛑 Route ${route} TPM Limit Pre-Empted. Burning ${estimatedTokens} would exceed ${tokenCap}. Curr: ${currentTpm}`);

@@ -412,10 +412,11 @@ export function getBranchCommits(branchName) {
 
 // Get file content buffered from a specific branch
 export function getFileBuffer(branchName, filename) {
+    const cleanFilename = filename.includes(':') ? filename.split(':').pop() : filename;
     try {
         if (!gitAvailable) return null;
-        console.log(`[GitStorage] Executing: git show "${branchName}:${filename}" (Buffer)`);
-        const output = execSync(`git show "${branchName}:${filename}"`, { cwd: REPO_DIR });
+        console.log(`[GitStorage] Executing: git show "${branchName}:${cleanFilename}" (Buffer)`);
+        const output = execSync(`git show "${branchName}:${cleanFilename}"`, { cwd: REPO_DIR });
         return output; // returns Buffer
     } catch (e) {
         return null;
@@ -424,8 +425,9 @@ export function getFileBuffer(branchName, filename) {
 
 // Get file content from a specific branch
 export function getFileContent(branchName, filename) {
+    const cleanFilename = filename.includes(':') ? filename.split(':').pop() : filename;
     try {
-        const output = runGitCmd(`show "${branchName}:${filename}"`, { captureOutput: true, allowNonZeroExit: true });
+        const output = runGitCmd(`show "${branchName}:${cleanFilename}"`, { captureOutput: true, allowNonZeroExit: true });
         return output;
     } catch (e) {
         return null;

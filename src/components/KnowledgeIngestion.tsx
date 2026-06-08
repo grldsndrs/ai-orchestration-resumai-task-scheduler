@@ -687,6 +687,8 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
             if (data.type === 'progress') {
               setGithubStatus(data.message);
             } else if (data.type === 'chunk') {
+              const chunkObj = data.chunk;
+              processTriageAndAppend(chunkObj, chunkObj.metadata?.path || chunkObj.metadata?.repo || 'GitHub Item', 'REPOSITORY');
               queuedCount++;
               setGithubStatus(`Queued ${queuedCount} components from GitHub...`);
               // Push directly to global stats 
@@ -1270,7 +1272,7 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
                   <ShieldAlert size={20} />
                   <div>
                     <span className="font-bold">Securely Configured</span>
-                    <p className="text-slate-300 text-xs mt-1">Using <code className="bg-slate-800 px-1 rounded">VSO_KEY</code> from environment variables. Organization: <code className="bg-slate-800 px-1 rounded">redacted-org</code>.</p>
+                    <p className="text-slate-300 text-xs mt-1">Using <code className="bg-slate-800 px-1 rounded">VSO_KEY</code> from environment variables. Organization: <code className="bg-slate-800 px-1 rounded">grldsndrs</code>.</p>
                   </div>
                 </div>
 

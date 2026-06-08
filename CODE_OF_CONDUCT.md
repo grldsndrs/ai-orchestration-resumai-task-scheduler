@@ -1,3 +1,3 @@
 # Code of Conduct
 
-Please respect all participants.
+Please treat everyone with respect and follow standard open-source community guidelines.

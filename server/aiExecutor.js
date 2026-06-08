@@ -624,7 +624,11 @@ ${finalPrompt}`;
 
                         
                         try {
-                            const timeoutMs = 150000; // 2.5 minutes maximum wait (prevents 8+ minute silent hangs)
+                            const stateSnapshot = Dispatcher.getSnapshot();
+                            const adaptiveTimeouts = stateSnapshot.adaptiveTimeouts || {};
+                            const defaultTimeout = route === 'A' ? 300000 : 150000;
+                            const timeoutMs = adaptiveTimeouts[route] || defaultTimeout;
+
                             let timeoutHandle;
                             const timeoutPromise = new Promise((_, reject) => {
                                 timeoutHandle = setTimeout(() => reject(new Error(`ConnectTimeoutError: Google Gemini API hung for >${timeoutMs / 1000}s on a large payload.`)), timeoutMs);
@@ -784,8 +788,13 @@ export async function executeAiRequest(envelope, agentTools = null) {
             payloadTextLength = typeof payloadCopy === 'string' ? payloadCopy.length : JSON.stringify(payloadCopy).length;
         }
         
-        // standard heuristic: ~1 token per 3-4 chars. We pad heavily to 0.5 to prevent free-tier bleed
-        envelope.estimatedTokens = Math.ceil(payloadTextLength * 0.5);
+        const stateSnapshot = Dispatcher.getSnapshot();
+        const adaptivePaddingMap = stateSnapshot.adaptivePadding || {};
+        const paddingMultiplier = (envelope.config && envelope.config.routeId && adaptivePaddingMap[envelope.config.routeId]) 
+                                  ? adaptivePaddingMap[envelope.config.routeId] 
+                                  : 0.5;
+                                  
+        envelope.estimatedTokens = Math.ceil(payloadTextLength * paddingMultiplier);
     }
 
     while (attempt < MAX_ATTEMPTS) {

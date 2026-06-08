@@ -430,19 +430,83 @@ export async function syncStackExchange(event: Office.AddinCommands.Event) {
 
 export async function syncGitHub(event: Office.AddinCommands.Event) {
     console.log('[Commands] syncGitHub triggered');
-    try {
-        await showNotification(event, "Sync", "Syncing GitHub...");
-        const res = await fetch(`${API_BASE_URL}/api/github/sync`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ repoName: 'user/repo' }) // Placeholder, should be dynamic
+    if (Office.context.ui && Office.context.ui.displayDialogAsync) {
+        const dialogUrl = `${API_BASE_URL}/github-sync-dialog.html`;
+        Office.context.ui.displayDialogAsync(dialogUrl, { height: 30, width: 25, promptBeforeOpen: false }, (asyncResult) => {
+            if (asyncResult.status === Office.AsyncResultStatus.Failed) {
+                console.error('[Commands] displayDialogAsync failed:', asyncResult.error.message);
+                event.completed();
+                return;
+            }
+            const dialog = asyncResult.value;
+            dialog.addEventHandler(Office.EventType.DialogMessageReceived, async (arg: any) => {
+                dialog.close();
+                let parsed;
+                try {
+                    parsed = JSON.parse(arg.message);
+                } catch(e) {
+                    event.completed();
+                    return;
+                }
+                
+                if (parsed.action === 'submit' && parsed.repo) {
+                    const repoName = parsed.repo;
+                    try {
+                        await showNotification(event, "Sync", `Syncing GitHub: ${repoName}...`);
+                        const res = await fetch(`${API_BASE_URL}/api/github/sync`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ repoName: repoName })
+                        });
+                        await handle401Response(res);
+                        const resultData = await res.json();
+
+                        if (resultData.status === 'SUCCESS' && resultData.data?.chunks) {
+                            const chunks = resultData.data.chunks;
+                            for (const chunkObj of chunks) {
+                                const chunkText = typeof chunkObj === 'string' ? chunkObj : chunkObj.text;
+                                const originalMeta = typeof chunkObj === 'string' ? {} : (chunkObj.metadata || {});
+                                
+                                // Raw chunk embedding
+                                Distributor.getInstance().dispatch('EMBEDDING', chunkText, {
+                                    postProcess: {
+                                        action: 'UPSERT_VECTOR',
+                                        vectorData: {
+                                            id: `raw_github_${originalMeta.chunkIndex || Date.now()}_${Math.random().toString(36).substring(7)}`,
+                                            text: chunkText,
+                                            metadata: { ...originalMeta, sourceType: 'REPOSITORY' }
+                                        }
+                                    }
+                                }, 'NORMAL').catch(console.error);
+
+                                // Triage skills
+                                Distributor.getInstance().dispatch('TRIAGE', chunkText, {
+                                    ...originalMeta,
+                                    sourceType: 'REPOSITORY',
+                                    postProcess: {
+                                        action: 'PROCESS_TRIAGE',
+                                        sourceName: repoName,
+                                        sourceType: 'REPOSITORY'
+                                    }
+                                }, 'NORMAL').catch(console.error);
+                            }
+                            await showNotification(event, "Sync", `✅ GitHub Sync Queued ${chunks.length} components: ${repoName}`);
+                        } else {
+                            await showNotification(event, "Sync", `✅ GitHub Sync Complete: ${repoName}`);
+                        }
+                    } catch (e) {
+                        console.error(e);
+                        await showNotification(event, "Error", "❌ GitHub Sync Failed");
+                    } finally {
+                        event.completed();
+                    }
+                } else {
+                    event.completed();
+                }
+            });
         });
-        await handle401Response(res);
-        await showNotification(event, "Sync", "✅ GitHub Sync Complete");
-    } catch (e) {
-        console.error(e);
-        await showNotification(event, "Error", "❌ GitHub Sync Failed");
-    } finally {
+    } else {
+        console.error('[Commands] displayDialogAsync not available');
         event.completed();
     }
 }

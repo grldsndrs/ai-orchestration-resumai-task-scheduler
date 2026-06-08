@@ -1,16 +1,16 @@
-# Project Documentation
+# Documentation
 
-This directory contains the public-facing documentation for the Nexus architectural application. 
+Welcome to the project documentation for the ResumAI Scheduler.
 
-**Privacy Notice**: To prepare this repository for public view, certain sensitive items have been removed:
-- Hardcoded internal API keys, passwords, and endpoint URLs.
-- Draft, scratchpad, and internal brainstorming materials.
-- Overly specific networking or domain configurations.
-- Certain proprietary workflows that are not required for understanding the core features.
+## Removed for Privacy
+Please note that certain files and artifacts have been removed or redacted for this public release:
+- Internal architecture diagrams with proprietary system topologies.
+- Specific environment configurations and deployment credentials.
+- Draft artifacts and brainstorm scratchpads.
 
 ## Table of Contents
-- [Architecture](architecture/) - Core systems and blueprint
-- [Concepts](concepts/) - The theoretical models and rules engines
-- [Usage](usage/) - Setup and validation steps
-- [Examples](examples/) - Example usage and execution patterns
 
+- [Architecture](./architecture/)
+- [Concepts](./concepts/)
+- [Usage](./usage/)
+- [Examples](./examples/)
