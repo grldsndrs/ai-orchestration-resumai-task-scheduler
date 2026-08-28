@@ -5,15 +5,6 @@ import os from 'os';
 // 1. Load environment variables from .env file manually to avoid dependency issues
 // Priority: ENV_PATH > Home Directory Default > Local .env
 let envPath = process.env.ENV_PATH;
-if (!envPath) {
-  const homeDir = os.homedir();
-  envPath = path.join(homeDir, '.msa-control-plane', '.env');
-}
-
-// Fallback to local .env if the external one doesn't exist
-if (!fs.existsSync(envPath)) {
-  envPath = path.resolve(process.cwd(), '.env');
-}
 
 if (fs.existsSync(envPath)) {
   console.log(`[Setup] Loading environment from: ${envPath}`);

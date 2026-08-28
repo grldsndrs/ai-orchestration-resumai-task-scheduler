@@ -7,7 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Load environment variables from the project root
-dotenv.config({ path: path.join(__dirname, "../../../../.env") });
+dotenv.config({ path: process.env.ENV_PATH });
 
 import workerService from "../../../../server/workerService.js";
 

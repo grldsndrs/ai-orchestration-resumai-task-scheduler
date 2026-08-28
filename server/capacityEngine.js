@@ -1,4 +1,5 @@
-import { executeAiRequest } from './aiExecutor.js';
+import { backendDistributor } from './backendDistributor.js';
+import { getModelMetadata, getModelName } from './modelRegistry.js';
 import { CAPACITY_ENGINE_SCHEMA, buildCapacityEnginePrompt } from './prompts.js';
 
 export class CapacityEngine {
@@ -131,7 +132,7 @@ export class CapacityEngine {
                 }));
             }
 
-            const response = await executeAiRequest(envelope);
+            const response = await backendDistributor.enqueue(envelope);
             if (response.status !== 'SUCCESS') {
                 throw new Error(`AI Execution Failed: ${response.reason}`);
             }
@@ -250,5 +251,90 @@ export class CapacityEngine {
             })
         });
         */
+    }
+
+    /**
+     * Classify a task envelope into a complexity tier.
+     * TIER_1 → Route D (Flash-Lite) — boilerplate, embedding, formatting
+     * TIER_2 → Route B (Flash) — TRIAGE, summarization, standard analysis
+     * TIER_3 → Route A (Pro) — architecture, crystal resume, trajectory eval
+     * @param {{ type: string, payload?: object, metadata?: object }} envelope
+     * @returns {{ tier: 'TIER_1'|'TIER_2'|'TIER_3', recommendedRoute: 'A'|'B'|'D', rationale: string }}
+     */
+    static classifyComplexity(envelope) {
+        const { type, metadata } = envelope;
+        
+        // TIER_1: Pure mechanical tasks — no semantic reasoning required
+        const tier1Types = ['EMBEDDING', 'FORMAT_JSON', 'QUICK_ANALYSIS', 'QUOTA_SUPERVISOR'];
+        if (tier1Types.includes(type)) {
+            return { tier: 'TIER_1', recommendedRoute: 'D', rationale: `Job type ${type} is mechanical/boilerplate` };
+        }
+        
+        // TIER_3: Frontier-required tasks — CapEx justified
+        const tier3Types = ['TRIAGE', 'CRYSTAL_RESUME', 'QUOTA_ARCHITECT', 'ARCHITECTURE_REVIEW', 'TRAJECTORY_EVAL'];
+        if (tier3Types.includes(type)) {
+            return { tier: 'TIER_3', recommendedRoute: 'A', rationale: `Job type ${type} requires frontier reasoning` };
+        }
+        
+        // TIER_2: Standard inference — Flash is optimal
+        return { tier: 'TIER_2', recommendedRoute: 'B', rationale: `Job type ${type} is standard analysis` };
+    }
+
+    /**
+     * Token economy gate. Returns the dispatch-ready route, enforcing CapEx/OpEx rules.
+     * @param {object} envelope
+     * @param {object} dispatcherQuotas Current quotas from Dispatcher.getQuotas()
+     * @returns {{ route: string, tier: string, rationale: string }}
+     */
+    static checkCapacity(modelName, dispatcherQuotas) {
+        const quotas = dispatcherQuotas || {};
+        const rpm = quotas.rpm?.[modelName] ?? 0;
+        const tpm = quotas.tpm?.[modelName] ?? 0;
+        const cooldown = quotas.cooldownUntil?.[modelName] ?? 0;
+        const meta = getModelMetadata(modelName);
+        const rpmLimit = meta?.rpm || 60;
+        const tpmLimit = meta?.tpm || 100000;
+        const now = Date.now();
+
+        if (cooldown > now) return { available: false, reason: 'COOLDOWN' };
+        if (rpm >= rpmLimit) return { available: false, reason: 'RPM_EXHAUSTED' };
+        if (tpm >= tpmLimit) return { available: false, reason: 'TPM_EXHAUSTED' };
+        
+        return { available: true };
+    }
+
+    static routeForComplexity(envelope, dispatcherQuotas) {
+        const classification = this.classifyComplexity(envelope);
+        const { recommendedRoute, tier } = classification;
+        const now = Date.now();
+        
+        // Check if recommended route is available
+        const quotas = dispatcherQuotas || {};
+        const isAvailable = (route) => {
+            const modelName = getModelName(route);
+            const meta = getModelMetadata(modelName);
+            const rpmLimit = meta?.rpm || 60;
+            const rpm = quotas.rpm?.[modelName] ?? 0;
+            const cooldown = quotas.cooldownUntil?.[modelName] ?? 0;
+            return rpm < rpmLimit && cooldown < now;
+        };
+
+        if (isAvailable(recommendedRoute)) {
+            console.log(`[CapacityEngine] ✅ ${tier} → Route ${recommendedRoute} | ${classification.rationale}`);
+            return { route: recommendedRoute, tier, rationale: classification.rationale };
+        }
+        
+        // Degraded routing: step up one tier
+        const fallbackOrder = { D: ['B', 'A'], B: ['A', 'D'], A: ['B', 'D'] };
+        for (const fallback of (fallbackOrder[recommendedRoute] || [])) {
+            if (isAvailable(fallback)) {
+                console.warn(`[CapacityEngine] ⚠️ ${tier}: ${recommendedRoute} unavailable, falling back to Route ${fallback}`);
+                return { route: fallback, tier, rationale: `Degraded routing: ${recommendedRoute} at capacity` };
+            }
+        }
+        
+        // All routes saturated — defer to Manual (M)
+        console.warn(`[CapacityEngine] 🛑 ${tier}: All routes saturated. Deferring to Route M.`);
+        return { route: 'M', tier, rationale: 'All AI routes exhausted — deferred to manual queue' };
     }
 }

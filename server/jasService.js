@@ -1,7 +1,8 @@
 import { Type } from '@google/genai';
+import { backendDistributor } from './backendDistributor.js';
+
 import { marked } from 'marked';
 marked.use({ breaks: true, gfm: true });
-import { executeAiRequest } from './aiExecutor.js';
 import { VectorQueryService } from './vectorQueryService.js';
 import { buildJasForensicsPrompt, JAS_FORENSICS_SCHEMA, buildJasStrategyPrompt, JAS_STRATEGY_SCHEMA, JAS_SYSTEM_PROMPT } from './prompts.js';
 
@@ -34,7 +35,13 @@ export class JASService {
         
         try {
             console.log(`[JAS] Calling Unified AI Executor...`);
-            const response = await executeAiRequest(envelope);
+            const response = await backendDistributor.enqueue(envelope);
+            if (response.status === 'EXHAUSTED_DELEGATE' || (response.result && response.result.instruction === 'DELEGATE_TO_CLIENT')) {
+                return {
+                    instruction: 'DELEGATE_TO_CLIENT',
+                    prompt: response.result?.prompt
+                };
+            }
             if (response.status !== 'SUCCESS') {
                 throw new Error(`AI Execution Failed: ${response.reason}`);
             }
@@ -146,8 +153,14 @@ export class JASService {
             }
         };
 
-        const response = await executeAiRequest(envelope);
-        if (response.status !== 'SUCCESS') {
+        const response = await backendDistributor.enqueue(envelope);
+        if (response.status === 'EXHAUSTED_DELEGATE' || (response.result && response.result.instruction === 'DELEGATE_TO_CLIENT')) {
+                return {
+                    instruction: 'DELEGATE_TO_CLIENT',
+                    prompt: response.result?.prompt
+                };
+            }
+            if (response.status !== 'SUCCESS') {
             throw new Error(`AI Execution Failed: ${response.reason}`);
         }
         

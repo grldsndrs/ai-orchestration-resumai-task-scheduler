@@ -343,7 +343,7 @@ const Nexus: React.FC<NexusProps> = ({ onNavigate }) => {
                         <div className="flex items-center justify-between mb-6">
                         <div className="flex items-center gap-2">
                             <Bot className="text-blue-400" size={20} />
-                            <h3 className="font-bold text-white text-lg">GitHub Models Runtime</h3>
+                            <h3 className="font-bold text-white text-lg">Foundry Models Runtime</h3>
                         </div>
                         <div className="flex items-center gap-4">
                             <button onClick={resetAgentSession} disabled={!agentConfig.enabled} className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-red-900/30 border border-slate-700 hover:border-red-500/30 text-xs font-bold text-slate-400 hover:text-red-400 transition-all disabled:opacity-50">

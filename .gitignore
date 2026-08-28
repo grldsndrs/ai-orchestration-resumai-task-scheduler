@@ -3,7 +3,7 @@
 node_modules
 .pnp
 .pnp.js
-nexus-career-and-life-operations/
+
 
 # Environment variables
 .env
@@ -29,11 +29,13 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 dispatcher-state.json
+activity-log.json
 server/dispatcher-state.json
 dispatcher_state.json
 server/dispatcher_state.json
 server/data/
 deploy.zip
+distributor-state.json
 
 
 # IDEs
@@ -54,6 +56,41 @@ public/*.md
 public/*.txt
 # Allow specific public files if needed (uncomment if you have a robots.txt)
 #!public/robots.txt
+app/applet/fix_ai.js
+
+app/applet/test.txt
+
+combine.js
+
+patch_atomic.cjs
+
+patch_fetch.cjs
+
+retro-chat.mjs
+
+scripts/check_key.mjs
+
+scripts/retro-chat.mjs
+
+scripts/run-idx.cjs
+
+scripts/temp-base64.js
+
+scripts/test-models.js
+
+scripts/test_hone.js
+
+scripts/trigger_hone.mjs
+
+scripts/verify-onenote.js
+
+server/temp1.js
+
+tests/e2e-simulation.js
+
+tests/ui-e2e.spec.js
+
+tests/verify-services.js
 
 # Copilot SDK local builds (if any)
 copilot-sdk/
@@ -86,6 +123,28 @@ scripts/reinstall-copilot.ps1
 scripts/setup-auth.ps1
 scripts/uninstall-copilot.ps1
 scripts/verify-copilot.ps1
-
+patch_*
+fix-*
+test*.js
 # Data directory
-data/
+bun.lock*
+server/modelInventory.json
+data
+
+# Prevent test artifacts and scratch files
+test-results/
+playwright-report/
+.azurite/
+azurite/
+__queuestorage__/
+__azurite_db_queue_extent__.json
+__azurite_db_queue__.json
+tests/
+gat.txt
+tmp.txt
+user_json.txt
+tmp-err.txt
+worker.txt
+server-logs.txt
+DEPLOYNOW.txt
+INGESTNOW.txt

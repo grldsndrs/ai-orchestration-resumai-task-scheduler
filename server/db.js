@@ -3,12 +3,6 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import * as gitStorageService from './gitStorageService.js';
 
-let generateEmbedding = null;
-
-export function setEmbeddingFunction(fn) {
-    generateEmbedding = fn;
-}
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -130,43 +124,15 @@ async function rebuildCacheIfNecessary() {
         return;
     }
 
-    console.log(`[Database] Cache out of date. Rebuilding from Git...`);
+    console.log(`[Database] Cache out of date. Head updated to ${currentHead}`);
     
-    // In a real Delta-RAG, we would get the diffs between lastProcessedCommit and currentHead.
-    // For this prototype, we'll get all commits and process any that aren't in our cache.
-    const commits = gitStorageService.getBranchCommits('main');
-    
-    // Find commits we haven't processed (simplified: just process the latest if it's different)
-    // A robust implementation would traverse the graph.
-    for (const commit of commits) {
-        // Check if we already have vectors for this commit
-        const hasCommit = vectors.some(v => v.metadata && v.metadata.commitHash === commit.hash);
-        if (!hasCommit) {
-            console.log(`[Database] Processing new commit: ${commit.hash}`);
-            const diff = gitStorageService.getCommitDiff(commit.hash);
-            
-            if (diff && diff.trim().length > 0) {
-                // Generate embedding for the diff
-                try {
-                    if (!generateEmbedding) throw new Error("Embedding function not initialized");
-                    const embedding = await generateEmbedding(diff);
-                    upsertVector(`commit_${commit.hash}`, diff, embedding, {
-                        commitHash: commit.hash,
-                        date: commit.date,
-                        message: commit.message,
-                        source: 'git-diff'
-                    });
-                } catch (e) {
-                    // Mandatory Verbosity: Log full error instead of summary
-                    console.error(`[Database] Failed to embed diff for commit ${commit.hash}:`, e);
-                }
-            }
-        }
-    }
+    // Note: To adhere to the Ingestion Architecture Blueprint, we do not 
+    // generate embeddings in the backend. The frontend is responsible for 
+    // extracting chunks and orchestrating embeddings via the Distributor.
 
     cacheState.lastProcessedCommit = currentHead;
     saveDatabase();
-    console.log(`[Database] Cache rebuild complete. New HEAD: ${currentHead}`);
+    console.log(`[Database] Cache state updated. New HEAD: ${currentHead}`);
 }
 
 export async function queryVectors(queryEmbedding, topK = 5, options = {}) {

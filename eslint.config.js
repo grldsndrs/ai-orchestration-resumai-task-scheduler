@@ -15,6 +15,9 @@ export default [
             globals: {
                 ...globals.browser,
                 ...globals.node,
+                Office: "readonly",
+                process: "readonly",
+                require: "readonly"
             },
         },
         plugins: {
@@ -29,7 +32,14 @@ export default [
             ],
             "@typescript-eslint/no-explicit-any": "off",
             "@typescript-eslint/no-unused-vars": "warn",
-            "no-unused-vars": "off"
+            "no-unused-vars": "off",
+            "no-useless-escape": "warn",
+            "no-useless-assignment": "warn",
+            "no-empty": "warn",
+            "no-extra-boolean-cast": "warn",
+            "no-undef": "off",
+            "preserve-caught-error": "off",
+            "no-case-declarations": "off"
         },
     },
 ];

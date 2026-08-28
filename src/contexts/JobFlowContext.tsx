@@ -26,6 +26,8 @@ interface JobFlowContextType {
   setMsaJobDesc: (desc: string) => void;
   forensicsJSON: ForensicsResult | null;
   setForensicsJSON: (result: ForensicsResult | null) => void;
+  originalMessageId: string | null;
+  setOriginalMessageId: (id: string | null) => void;
   status: 'idle' | 'loading' | 'success' | 'error';
   setStatus: (status: 'idle' | 'loading' | 'success' | 'error') => void;
 }
@@ -46,6 +48,7 @@ export const JobFlowProvider = ({ children }: { children: ReactNode }) => {
     const saved = localStorage.getItem('jas_forensicsJSON');
     return saved ? JSON.parse(saved) : null;
   });
+  const [originalMessageId, setOriginalMessageId] = useState<string | null>(() => localStorage.getItem('jas_originalMessageId') || null);
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>(() => {
     return (localStorage.getItem('jas_status') as any) || 'idle';
   });
@@ -61,6 +64,11 @@ export const JobFlowProvider = ({ children }: { children: ReactNode }) => {
   }, [forensicsJSON]);
 
   React.useEffect(() => {
+    if (originalMessageId) localStorage.setItem('jas_originalMessageId', originalMessageId);
+    else localStorage.removeItem('jas_originalMessageId');
+  }, [originalMessageId]);
+
+  React.useEffect(() => {
     localStorage.setItem('jas_status', status);
   }, [status]);
 
@@ -71,6 +79,8 @@ export const JobFlowProvider = ({ children }: { children: ReactNode }) => {
         setMsaJobDesc,
         forensicsJSON,
         setForensicsJSON,
+        originalMessageId,
+        setOriginalMessageId,
         status,
         setStatus,
       }}

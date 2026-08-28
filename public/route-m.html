@@ -38,13 +38,13 @@
                 <span class="warning-icon">⚠</span>
                 Manual Action Required
             </h2>
-            <p>Our primary AI routes are currently cooling down. To avoid delay, please use this prompt with <b>Microsoft Copilot</b> or another LLM and paste the result below. Multi-part requests exceed context limits and are provided in parts. Paste each part sequentially, waiting for the LLM to acknowledge before pasting the next.</p>
+            <p>Automated routes are currently cooling down. Please manually process the sections below sequentially and paste the result into the Response Area.</p>
             
             <div class="prompt-container" id="prompt-list"></div>
             
             <div class="input-container">
-                <label>Paste AI Result</label>
-                <textarea id="result-input" placeholder="Paste the final response from Copilot here (JSON or text)..."></textarea>
+                <label>Response Area</label>
+                <textarea id="result-input" placeholder="Paste the final response here (JSON or text)..."></textarea>
             </div>
             
             <div class="buttons">
@@ -88,7 +88,7 @@
                 const header = document.createElement('div');
                 header.className = 'part-header';
                 header.innerHTML = `
-                    <span class="part-title">Part ${index + 1} of ${parts.length}</span>
+                    <span class="part-title">Section ${index + 1} of ${parts.length}</span>
                     <button class="copy-btn" onclick="copyText(this)">Copy</button>
                 `;
                 

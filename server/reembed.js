@@ -1,19 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { executeAiRequest } from './aiExecutor.js';
+import { backendDistributor } from './backendDistributor.js';
 import dotenv from 'dotenv';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Respect ENV_PATH if provided, else fallback to standard project root
-if (process.env.ENV_PATH) {
-    dotenv.config({ path: process.env.ENV_PATH });
-} else {
-    dotenv.config({ path: path.join(__dirname, '..', '.env') });
-    dotenv.config();
-}
+const envPath = process.env.ENV_PATH;
+dotenv.config({ path: envPath });
 
 const isAzure = !!process.env.WEBSITE_SITE_NAME;
 const DATA_DIR = isAzure ? '/home/data/vectordb' : path.join(__dirname, '..', 'data');
@@ -54,7 +49,7 @@ async function reembed() {
                     title: 'none'
                 }
             };
-            const result = await executeAiRequest(envelope);
+            const result = await backendDistributor.enqueue(envelope);
             if (result.status === 'SUCCESS' && result.result) {
                 vec.embedding = result.result;
                 successCount++;

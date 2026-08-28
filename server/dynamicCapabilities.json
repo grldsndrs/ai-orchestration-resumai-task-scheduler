@@ -1,0 +1,98 @@
+{
+  "updatedAt": "2026-08-27T20:12:10.652Z",
+  "totalModels": 24,
+  "actionFrequencies": {
+    "generatecontent": 14,
+    "generate": 21,
+    "counttokens": 20,
+    "count": 20,
+    "createcachedcontent": 10,
+    "batchgeneratecontent": 10,
+    "batch": 13,
+    "thinking": 16,
+    "reason": 16,
+    "transcribe": 2,
+    "clip": 1,
+    "embedcontent": 3,
+    "embed": 3,
+    "counttexttokens": 3,
+    "asyncbatchembedcontent": 3,
+    "bidigeneratecontent": 7,
+    "bidi": 7,
+    "translate": 1
+  },
+  "actionCloud": {
+    "generate": {
+      "count": 21,
+      "documentFrequency": 0.875
+    },
+    "counttokens": {
+      "count": 20,
+      "documentFrequency": 0.8333333333333334
+    },
+    "count": {
+      "count": 20,
+      "documentFrequency": 0.8333333333333334
+    },
+    "thinking": {
+      "count": 16,
+      "documentFrequency": 0.6666666666666666
+    },
+    "reason": {
+      "count": 16,
+      "documentFrequency": 0.6666666666666666
+    },
+    "generatecontent": {
+      "count": 14,
+      "documentFrequency": 0.5833333333333334
+    },
+    "batch": {
+      "count": 13,
+      "documentFrequency": 0.5416666666666666
+    },
+    "createcachedcontent": {
+      "count": 10,
+      "documentFrequency": 0.4166666666666667
+    },
+    "batchgeneratecontent": {
+      "count": 10,
+      "documentFrequency": 0.4166666666666667
+    },
+    "bidigeneratecontent": {
+      "count": 7,
+      "documentFrequency": 0.2916666666666667
+    },
+    "bidi": {
+      "count": 7,
+      "documentFrequency": 0.2916666666666667
+    },
+    "embedcontent": {
+      "count": 3,
+      "documentFrequency": 0.125
+    },
+    "embed": {
+      "count": 3,
+      "documentFrequency": 0.125
+    },
+    "counttexttokens": {
+      "count": 3,
+      "documentFrequency": 0.125
+    },
+    "asyncbatchembedcontent": {
+      "count": 3,
+      "documentFrequency": 0.125
+    },
+    "transcribe": {
+      "count": 2,
+      "documentFrequency": 0.08333333333333333
+    },
+    "clip": {
+      "count": 1,
+      "documentFrequency": 0.041666666666666664
+    },
+    "translate": {
+      "count": 1,
+      "documentFrequency": 0.041666666666666664
+    }
+  }
+}

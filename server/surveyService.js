@@ -1,4 +1,4 @@
-import { executeAiRequest } from './aiExecutor.js';
+import { backendDistributor } from './backendDistributor.js';
 import { htmlToText } from 'html-to-text';
 import { JASService } from './jasService.js';
 

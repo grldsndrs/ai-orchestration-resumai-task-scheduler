@@ -1,5 +1,5 @@
 import db from './db.js';
-import { executeAiRequest } from './aiExecutor.js';
+import { backendDistributor } from './backendDistributor.js';
 
 export class VectorQueryService {
     /**
@@ -11,10 +11,14 @@ export class VectorQueryService {
         console.log(`[VectorQuery] Unified query for: "${jdQuery.substring(0, 50)}..."`);
         
         try {
+            const safeQuery = (jdQuery && String(jdQuery).trim() !== "") 
+                ? String(jdQuery).trim() 
+                : "reference query";
+
             // 1. Generate query embedding
-            const embedResponse = await executeAiRequest({
+            const embedResponse = await backendDistributor.enqueue({
                 type: 'EMBEDDING',
-                payload: { lowLatency: jdQuery },
+                payload: { lowLatency: safeQuery },
                 config: { taskType: 'RETRIEVAL_QUERY' }
             });
 

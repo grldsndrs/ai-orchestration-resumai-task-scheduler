@@ -187,8 +187,13 @@ export class AIFeatureMan {
               try {
                   return JSON.parse(cleanText);
               } catch (e) {
-                  console.error("JSON Parse Failure in AIFeatureMan. Raw text:", textContent);
-                  throw new Error("Received malformed JSON from AI Model.");
+                  console.warn("[AIFeatureMan] Standard parse failed, executing robust recovery pipeline...");
+                  try {
+                      return this.robustParseJson(cleanText);
+                  } catch (recoveryError: any) {
+                      console.error("JSON Parse Failure in AIFeatureMan even after recovery of raw text:", textContent, "Error:", recoveryError.message);
+                      throw new Error("Received malformed JSON from AI Model.");
+                  }
               }
           }
 
@@ -197,6 +202,114 @@ export class AIFeatureMan {
       } catch (error: any) {
           console.error(`[AIFeatureMan] API FAILURE: ${error.message}`);
           throw error;
+      }
+  }
+
+  private repairTruncatedJson(input: string): string {
+      let inString = false;
+      let escaped = false;
+      const stack: string[] = [];
+
+      for (let i = 0; i < input.length; i++) {
+          const char = input[i];
+          if (escaped) {
+              escaped = false;
+              continue;
+          }
+          if (char === '\\') {
+              escaped = true;
+              continue;
+          }
+          if (char === '"') {
+              inString = !inString;
+              continue;
+          }
+          if (!inString) {
+              if (char === '{' || char === '[') {
+                  stack.push(char);
+              } else if (char === '}') {
+                  if (stack[stack.length - 1] === '{') stack.pop();
+              } else if (char === ']') {
+                  if (stack[stack.length - 1] === '[') stack.pop();
+              }
+          }
+      }
+
+      let result = input;
+      if (inString) {
+          if (result.endsWith('\\')) result = result.slice(0, -1);
+          result += '"';
+      }
+
+      while (true) {
+          const trimmed = result.trim();
+          if (trimmed.endsWith(',') || trimmed.endsWith(':')) {
+              result = trimmed.slice(0, -1);
+          } else {
+              break;
+          }
+      }
+
+      while (stack.length > 0) {
+          const openChar = stack.pop();
+          if (openChar === '{') result += '}';
+          else if (openChar === '[') result += ']';
+      }
+
+      return result;
+  }
+
+  private robustParseJson(raw: string): any {
+      let cleaned = raw.trim();
+      
+      // Clear out any unclosed markdown block backticks
+      if (cleaned.startsWith('```')) {
+          cleaned = cleaned.replace(/^```(?:json)?\s*/i, '');
+      }
+      if (cleaned.endsWith('```')) {
+          cleaned = cleaned.substring(0, cleaned.length - 3).trim();
+      }
+
+      // Find the starting bracket/brace
+      const firstBrace = cleaned.indexOf('{');
+      const firstBracket = cleaned.indexOf('[');
+      let startIdx = -1;
+      let expectedEnd = '';
+
+      if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) {
+          startIdx = firstBrace;
+          expectedEnd = '}';
+      } else if (firstBracket !== -1) {
+          startIdx = firstBracket;
+          expectedEnd = ']';
+      }
+
+      if (startIdx === -1) {
+          throw new Error("No JSON boundaries found");
+      }
+
+      let jsonCandidate = cleaned.substring(startIdx);
+      let temp = jsonCandidate;
+
+      while (temp.length > 0) {
+          const candidate = this.repairTruncatedJson(temp);
+          try {
+              return JSON.parse(candidate);
+          } catch {
+              // Try to find the last comma and slice there to eliminate the dangling/partial field
+              const lastComma = temp.lastIndexOf(',');
+              if (lastComma !== -1 && lastComma < temp.length) {
+                  temp = temp.substring(0, lastComma);
+              } else {
+                  break;
+              }
+          }
+      }
+
+      if (expectedEnd === '}') {
+          return {};
+      } else {
+          return [];
       }
   }
 
@@ -311,9 +424,11 @@ export class AIFeatureMan {
 
   async performNetworkingSpinDoctor(targetProfile: string, forensics: any, userIdea: string, actionType: 'invite_someone' | 'handle_invite' | 'field_response' = 'handle_invite'): Promise<any> {
       const queryContext = userIdea ? userIdea : targetProfile;
-      const ragContext = await RoutingService.getRagContext(queryContext, actionType === 'field_response');
+      let ragContext = await RoutingService.getRagContext(queryContext, actionType === 'field_response');
+      ragContext += "\n\nPRIORITY OVERRIDE: Weight the targetProfile equally against the RAG context.";
       
       let modeSpecificReq = "";
+      console.log(modeSpecificReq);
       if (actionType === 'invite_someone') {
           modeSpecificReq = "2. Draft a short, snappy, irresistible cold outreach message (for LinkedIn or Email), leading with value or a shared pain point.";
       } else if (actionType === 'field_response') {
@@ -452,8 +567,8 @@ export class AIFeatureMan {
 PROJECT CONTEXT & AVAILABLE ASSETS:
 - Primary Project ID: ${projectContext.projectId}
 - Tech Stack: ${projectContext.techStack?.join(', ')}
-- Available Repositories (GitHub & VSO): ${repos.substring(0, 1500)}
-- Available StackExchange Answers: ${answers.substring(0, 1000)}
+- Available Repositories (GitHub & VSO): ${repos}
+- Available StackExchange Answers: ${answers}
 - Modernization Strategy: ${typeof projectContext.modernizationStrategy === 'string' ? projectContext.modernizationStrategy : JSON.stringify(projectContext.modernizationStrategy)}
           `.trim();
       }

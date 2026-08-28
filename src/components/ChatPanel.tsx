@@ -30,6 +30,8 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulat
     const [messages, setMessages] = useState<Message[]>([]);
 
     const syncMessages = async (newMessages: Message[]) => {
+        syncRef.current = true;
+
         try {
             await fetch('/api/context/session', {
                 method: 'POST',
@@ -38,11 +40,14 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulat
             });
         } catch (e) {
             console.error("Failed to sync chat history", e);
+        } finally {
+            syncRef.current = false;
         }
     };
 
     useEffect(() => {
         const fetchSessionHistory = async () => {
+            if (isProcessingRef.current || syncRef.current) return;
             try {
                 const res = await fetch('/api/context/session');
                 if (res.ok) {
@@ -98,6 +103,9 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulat
 
     const [input, setInput] = useState('');
     const [isProcessing, setIsProcessing] = useState(false);
+    const isProcessingRef = useRef(false);
+    useEffect(() => { isProcessingRef.current = isProcessing; }, [isProcessing]);
+    const syncRef = useRef(false);
     const [usePro, setUsePro] = useState(false); // Default to Flash (Cost effective)
     const [isCritical, setIsCritical] = useState(false); // User bypass switch
     const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -274,7 +282,7 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ results, refineryContext, simulat
                 },
                 config: {
                     systemInstruction: finalSystemInstruction,
-                    ...(usePro ? { thinkingConfig: { includeThinkingProcess: true } } : {})
+                    ...(usePro ? { thinkingConfig: { thinkingBudget: 2048 } } : {})
                 }
             };
 
@@ -311,6 +319,44 @@ ${fallbackPrompt}
                 const jsonRegex = /```json\s*(\{[\s\S]*?"action":\s*"[^"]+"[\s\S]*?\})\s*```/g;
                 const matches = Array.from(responseText.matchAll(jsonRegex));
                 
+                // Aggressive fallback parser: Bracket-balancing scan for unescaped JSON
+                if (matches.length === 0) {
+                    let braceCount = 0;
+                    let inString = false;
+                    let escape = false;
+                    let startIndex = -1;
+                    
+                    for (let i = 0; i < responseText.length; i++) {
+                        const char = responseText[i];
+                        if (escape) { escape = false; continue; }
+                        if (char === '\\') { escape = true; continue; }
+                        if (char === '"') { inString = !inString; }
+                        
+                        if (!inString) {
+                            if (char === '{') {
+                                if (braceCount === 0) startIndex = i;
+                                braceCount++;
+                            } else if (char === '}') {
+                                braceCount--;
+                                if (braceCount === 0 && startIndex !== -1) {
+                                    const possibleJson = responseText.substring(startIndex, i + 1);
+                                    try {
+                                        const parsed = JSON.parse(possibleJson);
+                                        if (parsed && typeof parsed === 'object' && ('action' in parsed)) {
+                                            matches.push(['', possibleJson] as any);
+                                        }
+                                    } catch (e) {
+                                        // Ignore invalid JSON
+                                    }
+                                    startIndex = -1;
+                                } else if (braceCount < 0) {
+                                    braceCount = 0;
+                                }
+                            }
+                        }
+                    }
+                }
+                
                 const delegateMatches: any[] = [];
 
                 if (matches.length > 0) {
@@ -318,6 +364,10 @@ ${fallbackPrompt}
                     responseText = responseText.replace(jsonRegex, '').trim();
 
                     for (const match of matches) {
+                        if (match[0] === '') {
+                             // This was from the fallback matcher, so strip the raw string from responseText
+                             responseText = responseText.replace(match[1], '').trim();
+                        }
                         try {
                             const payload = JSON.parse(match[1]);
                             if (payload.action === 'EXECUTE_PIPELINE' && payload.pipeline) {
@@ -455,7 +505,26 @@ ${fallbackPrompt}
         }
     };
 
-    const handleClear = () => {
+    const handleClear = async () => {
+        if (messages.length > 0) {
+            try {
+                let token = '';
+                try {
+                    const { getAccessToken } = await import('../commands/commands');
+                    token = await getAccessToken();
+                } catch (e) {
+                    token = localStorage.getItem('msa_fallback_token') || localStorage.getItem('nexus_microsoft_token') || localStorage.getItem('msa_microsoft_token') || '';
+                }
+                
+                await fetch('/api/context/archive-session', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                    body: JSON.stringify({ messages })
+                });
+            } catch (e) {
+                console.error("Failed to archive chat session", e);
+            }
+        }
         setMessages([]);
         syncMessages([]);
     };

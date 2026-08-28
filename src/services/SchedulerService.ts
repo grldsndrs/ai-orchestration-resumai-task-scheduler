@@ -58,6 +58,80 @@ export class SchedulerService {
                 onLog?.(` > Task "${task.subject}" skipped: It has no assigned Categories (no Focus). Remaining idle.`);
                 continue;
             }
+
+            // --- Top-Level Node Scheduling ---
+            let activeChecklistItem = null;
+            if ((task as any).checklistItems && (task as any).checklistItems.length > 0) {
+                const uncompletedItems = (task as any).checklistItems.filter((item: any) => item.isChecked !== true);
+                if (uncompletedItems.length > 0) {
+                    activeChecklistItem = uncompletedItems[0];
+                } else {
+                    onLog?.(` > All sub-tasks complete for "${task.subject}". Proceeding with parent closure schedule.`);
+                }
+            }
+
+            if (activeChecklistItem) {
+                if (activeChecklistItem.displayName && activeChecklistItem.displayName.includes('[DEPENDS_ON:')) {
+                    onLog?.(` > Task "${task.subject}" sub-node suspended (Dependency Pointer Found: ${activeChecklistItem.displayName}).`);
+                    continue;
+                }
+                onLog?.(` > Focusing on active sub-task: "${activeChecklistItem.displayName}"`);
+                task.subject = `[Sub-Task] ${task.subject} - ${activeChecklistItem.displayName}`;
+            }
+
+            // PRE-FLIGHT FOCUS CHECK
+            let hasMatchingFocus = false;
+            for (const cat of taskCategories) {
+                if (parsedFoci.some(f => f.category === cat)) {
+                    hasMatchingFocus = true;
+                    break;
+                }
+            }
+
+            if (!hasMatchingFocus) {
+                onLog?.(` > Pre-Flight Focus Check Failed: Task "${task.subject}" has no matching Focus Canvas blocks. Bypassing AI dispatch (Quota Dodging).`);
+                
+                // Native Due Date Fallback via RoutingService / Graph
+                let isoDate = new Date().toISOString().split('T')[0];
+                try {
+                    const physicsRes = await fetch('/api/physics/due-date', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ durationMinutes: 60, priority: 'MEDIUM' }) // Default values if AI hasn't processed
+                    });
+                    if (physicsRes.ok) {
+                        const physicsData = await physicsRes.json();
+                        if (physicsData.isoDate) isoDate = physicsData.isoDate;
+                    }
+                } catch (e: any) {
+                    onLog?.(` > PhysicsCore API error, using default fallback date: ${e.message || e}`);
+                    console.error("[SchedulerService] PhysicsCore API Error:", e);
+                }
+                
+                try {
+                    const token = localStorage.getItem('nexus_microsoft_token') || localStorage.getItem('microsoft_token'); // RoutingService.STORAGE_KEY_PREFIX + 'microsoft_token'
+                    if (token) {
+                        await fetch('/api/tasks/update', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                accessToken: token,
+                                taskId: task.id,
+                                updatePayload: {
+                                    dueDateTime: { dateTime: isoDate + 'T00:00:00', timeZone: 'UTC' }
+                                }
+                            })
+                        });
+                        onLog?.(` > Native Due Date Fallback: Pushed dueDate (${isoDate}) to Graph API for task "${task.subject}".`);
+                    } else {
+                        onLog?.(` > Native Due Date Fallback: Failed (No Auth Token)`);
+                    }
+                } catch (e: any) {
+                    onLog?.(` > Native Due Date Fallback: Failed to push dueDate to Graph API. ${e.message}`);
+                    console.error("[SchedulerService] Native Due Date Fallback Error:", e);
+                }
+                continue;
+            }
             
             let props: { durationMinutes: number, priority: 'HIGH'|'MEDIUM'|'LOW', preferredTimeOfDay: 'MORNING'|'DAY'|'EVENING' };
             let nativeDuration = task.totalWork && task.totalWork > 0 ? task.totalWork : null;
@@ -89,6 +163,7 @@ export class SchedulerService {
                 } catch (aiError: any) {
                     const msg = aiError.message || 'Error';
                     onLog?.(` > Dispatch Failed (${msg}). Switching to Manual Fallback...`);
+                    console.error("[SchedulerService] AI Dispatch Error:", aiError);
                     props = { durationMinutes: 60, priority: 'MEDIUM', preferredTimeOfDay: 'MORNING' };
                 }
             } else {
@@ -223,6 +298,7 @@ export class SchedulerService {
             } catch (e: any) {
                 lastError = e.message || "Unknown error";
                 onLog?.(` > Task "${task.subject}" Failed: ${lastError}`);
+                console.error(`[SchedulerService] Task "${task.subject}" Failed:`, e);
             }
         }
         return results;

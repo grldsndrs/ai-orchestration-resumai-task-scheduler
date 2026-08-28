@@ -1,3 +1,4 @@
+import { matrixTracker } from './matrixStateTracker.js';
 import express from 'express';
 import http from 'http';
 import https from 'https';
@@ -7,6 +8,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import dns from 'node:dns';
 import crypto from 'node:crypto';
+import { interceptConsole, LogSampler } from './logger.js';
+
+// Initialize structured logging before anything else
+interceptConsole();
 
 // Force IPv4 preference globally to prevent Undici/fetch IPv6 connection timeouts to Graph API
 dns.setDefaultResultOrder('ipv4first');
@@ -25,14 +30,21 @@ import dotenv from 'dotenv';
 import { exec } from 'node:child_process';
 import * as Dispatcher from './dispatcher.js';
 import { getModelName } from './modelRegistry.js';
-import { executeAiRequest } from './aiExecutor.js';
+import { executeAiRequest, extractDocumentSkeleton } from './aiExecutor.js';
+import { backendDistributor } from './backendDistributor.js';
+import { DistributorStateService } from './distributorStateService.js';
 import { htmlToText } from 'html-to-text';
 import he from 'he';
 import { 
     PERSONA_PROMPTS, 
     buildTechnicalPlanningPrompt, 
     buildPrintShallowSystemPrompt, 
-    buildDecomposeTaskPrompt 
+    buildDecomposeTaskPrompt,
+    buildPrintRejectionPlannerPrompt,
+    buildUnifiedPrintPrompt,
+    PRINTER_FINALIZER_PROMPT,
+    FINALIZER,
+    TYPESETTER_PROMPT
 } from './prompts.js';
 import multer from 'multer';
 import { PDFParse } from 'pdf-parse';
@@ -95,16 +107,12 @@ if (process.env.WEBSITE_SITE_NAME) { // Only run if in Azure
 dotenv.config();
 
 if (!process.env.NODE_OPTIONS?.includes('max-old-space-size')) {
-  process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS || ''} --max-old-space-size=768`;
+  process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS || ''} --max-old-space-size=2048`;
   console.log(`[Server] Injected NODE_OPTIONS: ${process.env.NODE_OPTIONS}`);
 }
 
 // Load external env (Priority: EXTERNAL_ENV_PATH > ENV_PATH > Home Directory Default)
-let externalEnvPath = process.env.EXTERNAL_ENV_PATH || process.env.ENV_PATH;
-if (!externalEnvPath) {
-    const homeDir = os.homedir();
-    externalEnvPath = path.join(homeDir, '.msa-control-plane', '.env');
-}
+let externalEnvPath = process.env.ENV_PATH;
 
 if (externalEnvPath && fs.existsSync(externalEnvPath)) {
   try {
@@ -137,7 +145,7 @@ const adoService = new AdoService(
 );
 
 console.log(`[Server] 🔐 API_KEY Present: ${!!process.env.API_KEY || !!process.env.GEMINI_API_KEY ? 'Yes (Loaded)' : 'NO (Gemini Disabled)'}`);
-console.log(`[Server] 🔐 GITHUB_TOKEN Present: ${!!process.env.GITHUB_TOKEN ? 'Yes (Loaded)' : 'NO (GitHub Models Disabled)'}`);
+console.log(`[Server] 🔐 MICROSOFT_FOUNDRY_KEY Present: ${process.env.MICROSOFT_FOUNDRY_KEY ? 'Yes (Loaded)' : 'NO (Foundry Models Disabled)'}`);
 console.log(`[Server] 🚀 STARTUP: v13.8.1 (Term Cleanup & Local Resiliency)`);
 console.log(`[Server] 📦 STORAGE: ${process.env.AzureWebJobsStorage ? 'Azure Cloud' : 'Azurite/Local Fallback'}`);
 
@@ -149,25 +157,26 @@ app.set('trust proxy', 1);
 
 // Determine environment
 const isProduction = process.env.NODE_ENV === 'production' || !!process.env.WEBSITE_SITE_NAME;
+const isAiStudio = false;
 
-// AI Studio Preview Detection (Quota Elephant Exception)
-const isAiStudio = !isProduction && (process.env.DISABLE_HMR === 'true' || (process.env.APP_URL && process.env.APP_URL.includes('.run.app')));
+
+
 
 console.log(`[Server] DEBUG: NODE_ENV=${process.env.NODE_ENV}, WEBSITE_SITE_NAME=${process.env.WEBSITE_SITE_NAME}, PORT=${process.env.PORT}, isAiStudio=${isAiStudio}`);
 
-// Cloud providers inject PORT; local dev strictly uses 3000
-const port = isProduction ? (process.env.PORT || 8080) : 3000;
 
-// Cloud providers require 0.0.0.0 for load balancers; local dev strictly uses internal-host.example.com
-// Exception: AI Studio preview requires 0.0.0.0 to route traffic
-const host = isProduction || isAiStudio ? '0.0.0.0' : 'internal-host.example.com';
+const port = process.env.PORT || 3000;
+
+
+
+const host = '0.0.0.0';
 
 console.log(`[Server] Running in ${isProduction ? 'Production' : 'Development'} mode`);
-if (isAiStudio) console.log(`[Server] 🐘 Quota Elephant Protocol: AI Studio preview routing detected, binding to 0.0.0.0`);
+
 console.log(`[Server] Binding to: ${host} on port ${port}`);
 
-const certPath = path.resolve(os.homedir(), '.office-addin-dev-certs/internal-host.example.com.crt');
-const keyPath = path.resolve(os.homedir(), '.office-addin-dev-certs/internal-host.example.com.key');
+const certPath = path.resolve(os.homedir(), '.office-addin-dev-certs/localhost.crt');
+const keyPath = path.resolve(os.homedir(), '.office-addin-dev-certs/localhost.key');
 
 let httpServer;
 try {
@@ -192,18 +201,18 @@ try {
 
 app.use(cors({
   origin: [
-    'http://internal-host.example.com', 
-    'http://internal-host.example.com', 
-    'https://internal-host.example.com',
-    'https://internal-host.example.com',
-    'http://internal-host.example.com',
-    'https://internal-host.example.com',
+    'http://127.0.0.1:5173', 
+    'http://127.0.0.1:3000', 
+    'https://127.0.0.1:3000',
+    'https://localhost:3000',
+    'http://localhost:3000',
+    'https://app-resumay-prod-resum-ai-task-scheduler.azurewebsites.net',
     'https://outlook.office.com',
     'https://outlook.office365.com',
     'https://appsforoffice.microsoft.com',
     'https://outlook.live.com',
-    'https://internal-host.example.com',
-    'http://internal-host.example.com'
+    'https://localhost',
+    'http://localhost'
   ],
   credentials: true,
   methods: ['GET', 'POST', 'OPTIONS']
@@ -216,15 +225,16 @@ app.use((req, res, next) => {
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '-1');
 
-    // Hard Rule: Content-Security-Policy: frame-ancestors 'self' https://outlook.office.com https://outlook.office365.com https://appsforoffice.microsoft.com https://outlook.live.com https://internal-host.example.com http://internal-host.example.com https://internal-host.example.com http://internal-host.example.com;
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://outlook.office.com https://outlook.office365.com https://appsforoffice.microsoft.com https://outlook.live.com https://internal-host.example.com http://internal-host.example.com https://internal-host.example.com http://internal-host.example.com;");
+    // Hard Rule: Content-Security-Policy: frame-ancestors 'self' https://outlook.office.com https://outlook.office365.com https://appsforoffice.microsoft.com https://outlook.live.com https://localhost http://localhost https://127.0.0.1 http://127.0.0.1;
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://outlook.office.com https://outlook.office365.com https://appsforoffice.microsoft.com https://outlook.live.com https://localhost http://localhost https://127.0.0.1 http://127.0.0.1;");
     
     // RUNIT: Remove X-Frame-Options to avoid blocking the add-in (CSP frame-ancestors is the modern standard)
     res.removeHeader('X-Frame-Options'); 
     next();
 });
 
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '500mb' }));
+app.use(express.urlencoded({ limit: '500mb', extended: true }));
 
 // --- HEALTH CHECK FOR AZURE ---
 // (Duplicate /api/health route removed to prevent shadowing the Dispatcher payload)
@@ -247,7 +257,7 @@ app.get('/commands.html', (req, res) => {
 });
 
 // --- Split-Screen Bridge Context Sync ---
-const CHAT_SESSION_FILE = !!process.env.WEBSITE_SITE_NAME
+const CHAT_SESSION_FILE = process.env.WEBSITE_SITE_NAME
     ? '/home/data/chat-session.json'
     : path.join(process.cwd(), 'chat-session.json');
 
@@ -280,6 +290,41 @@ app.post('/api/route-m/stage', (req, res) => {
 
 app.get('/api/route-m/current', (req, res) => {
     res.json({ success: true, prompt: routeMPending });
+});
+
+app.get('/api/route-m/status', (req, res) => {
+    const quotas = global.Dispatcher ? global.Dispatcher.getQuotas() : null;
+    let routesOpen = false;
+    if (quotas && quotas.rpm) {
+        // Simple check if any main automated route has capacity
+        if (quotas.rpm['A'] < quotas.constraints['A'].max ||
+            quotas.rpm['B'] < quotas.constraints['B'].max ||
+            quotas.rpm['C'] < quotas.constraints['C'].max ||
+            quotas.rpm['D'] < quotas.constraints['D'].max) {
+            routesOpen = true;
+        }
+    }
+    res.json({ success: true, routesOpen });
+});
+
+
+app.post('/api/contextualize', async (req, res) => {
+    try {
+        const { itemIds } = req.body;
+        if (!itemIds || !Array.isArray(itemIds)) {
+            return res.status(400).json({ error: 'Missing or invalid itemIds array.' });
+        }
+        
+        console.log(`[Contextualize] Received ${itemIds.length} items to contextualize.`);
+        
+        // Dispatched to worker or log for now
+        // A full implementation would fetch via Graph using itemIds
+        
+        res.json({ success: true, message: `Contextualized ${itemIds.length} items` });
+    } catch (err) {
+        console.error('[Contextualize] Error:', err);
+        res.status(500).json({ error: err.message });
+    }
 });
 
 app.post('/api/context/sync', (req, res) => {
@@ -327,10 +372,72 @@ app.post('/api/context/session', (req, res) => {
     res.json({ success: true });
 });
 
+app.post('/api/context/archive-session', async (req, res) => {
+    const messages = req.body.messages;
+    if (Array.isArray(messages) && messages.length > 0) {
+
+        const firstMsg = messages[0];
+        const lastMsg = messages[messages.length - 1];
+        const durationMs = lastMsg.timestamp - firstMsg.timestamp;
+        const durationSeconds = Math.round(durationMs / 1000);
+        
+        const conversationText = messages.map(m => `[${new Date(m.timestamp).toISOString()}] ${m.role}: ${m.text}`).join('\n');
+        
+        const stopWords = new Set(["the", "a", "an", "and", "or", "but", "in", "on", "at", "to", "for", "with", "about", "as", "by", "of", "it", "is", "was", "were", "be", "been", "that", "this", "these", "those", "you", "i", "we", "they", "he", "she", "my", "your", "our", "their", "have", "has", "had", "do", "does", "did", "can", "could", "would", "should", "will", "are", "what", "where", "when", "why", "how", "what", "who", "whom", "which"]);
+        const text = messages.map(m => m.text).join(' ').toLowerCase().replace(/[^a-z0-9\s]/g, '');
+        const words = text.split(/\s+/).filter(w => w.length > 2 && !stopWords.has(w));
+        const counts = {};
+        words.forEach(w => counts[w] = (counts[w] || 0) + 1);
+        const sorted = Object.entries(counts).sort((a,b) => b[1] - a[1]).slice(0, 20).map(e => e[0]);
+        const location = sorted.join(', ');
+        
+        const logMsg = `Chat Session Archived [Duration: ${durationSeconds}s]\nLocation: ${location}\nConversation:\n${conversationText}`;
+        logActivity('CHAT_ARCHIVE', logMsg);
+
+        const authHeader = req.headers.authorization;
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+            const token = authHeader.split(' ')[1];
+            try {
+                const startTime = new Date(firstMsg.timestamp).toISOString();
+                const endTime = new Date(lastMsg.timestamp).toISOString();
+                const eventPayload = {
+                    subject: `Nexus Chat Archive`,
+                    start: { dateTime: startTime, timeZone: 'UTC' },
+                    end: { dateTime: endTime, timeZone: 'UTC' },
+                    location: { displayName: location },
+                    body: {
+                        contentType: 'Text',
+                        content: `Duration: ${durationSeconds}s\nLocation: ${location}\n\n${conversationText}`
+                    },
+                    categories: ['Nexus Archive']
+                };
+                
+                const response = await fetch('https://graph.microsoft.com/v1.0/me/events', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${token}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(eventPayload)
+                });
+                
+                if (!response.ok) {
+                    console.error("[Server] Failed to create Graph event for archive:", await response.text());
+                } else {
+                    console.log("[Server] Successfully created Graph event for chat archive.");
+                }
+            } catch (err) {
+                console.error("[Server] Error creating Graph event:", err);
+            }
+        }
+    }
+    res.json({ success: true });
+});
+
 import { SurveyService } from './surveyService.js';
 
 // --- Survey Session State ---
-const SURVEY_SESSION_FILE = !!process.env.WEBSITE_SITE_NAME
+const SURVEY_SESSION_FILE = process.env.WEBSITE_SITE_NAME
     ? '/home/data/survey-session.json'
     : path.join(process.cwd(), 'survey-session.json');
 
@@ -476,10 +583,46 @@ app.get('/api/ado/workitems', async (req, res) => {
     }
 });
 
+// --- MICROSOFT GRAPH WEBHOOK RECEIVER ---
+app.post('/api/webhook', async (req, res) => {
+    // 1. Validation Handshake: Graph API sends a validationToken in the query string
+    // This MUST return 200 OK with Content-Type: text/plain and the decoded token in the body.
+    if (req.query && req.query.validationToken) {
+        console.log('[Webhook] Received validation token handshake request.');
+        res.setHeader('Content-Type', 'text/plain');
+        return res.status(200).send(req.query.validationToken);
+    }
+
+    // 2. Process Change Notification
+    try {
+        console.log('[Webhook] Received resource notification:', JSON.stringify(req.body));
+        
+        // If we have an active worker, trigger an immediate delta sync loop
+        // Delta Queries + Webhooks complement each other: Webhook says "something changed", Delta Query says "what changed".
+        if (typeof global.workerStarted !== 'undefined' && workerService.activeBootstrapToken) {
+            console.log('[Webhook] Triggering immediate Delta Query sync via workerService...');
+            
+            // Get the real access token if possible, then poll
+            const realToken = await GraphUtility.getGraphToken(workerService.activeBootstrapToken);
+            if (realToken && realToken !== 'MOCK_TOKEN_AI_STUDIO_ONLY') {
+                // Fire and forget so we can ack the webhook quickly (Graph requires 202 quickly)
+                workerService.pollAllFolders(realToken).catch(e => console.error('[Webhook] Sync error:', e));
+            }
+        } else {
+             console.log('[Webhook] Worker not started, cannot trigger sync immediately.');
+        }
+
+        return res.status(202).send(); // Acknowledge receipt
+    } catch (e) {
+        console.error('[Webhook] Error processing notification:', e);
+        return res.status(500).send();
+    }
+});
+
 import { QueueClient } from '@azure/storage-queue';
 
 app.post('/api/worker/trigger', async (req, res) => {
-    const bootstrapToken = req.body.accessToken || process.env.GRAPH_ACCESS_TOKEN || 'MOCK_TOKEN_AI_STUDIO_ONLY';
+    const bootstrapToken = (req.body && req.body.accessToken) || process.env.GRAPH_ACCESS_TOKEN || 'MOCK_TOKEN_AI_STUDIO_ONLY';
     try {
         const connectionString = process.env.AzureWebJobsStorage || 'UseDevelopmentStorage=true';
         const queueClient = new QueueClient(connectionString, 'nexus-sync-queue');
@@ -501,7 +644,7 @@ app.post('/api/worker/trigger', async (req, res) => {
         
         // Start the worker polling in local dev if not already running
         // This simulates the worker environment picking up the queue messages
-        if ((!process.env.WEBSITE_SITE_NAME || isAiStudio) && typeof global.workerStarted === 'undefined') {
+        if ((!process.env.WEBSITE_SITE_NAME || isAiStudio) && (typeof global.workerStarted === 'undefined' || !workerService.isRunning)) {
             global.workerStarted = true;
             const { default: workerService } = await import('./workerService.js');
             workerService.startPolling(bootstrapToken).catch(e => {
@@ -521,10 +664,32 @@ app.post('/api/worker/trigger', async (req, res) => {
 
 app.post('/api/worker/start', async (req, res) => {
     const { accessToken: bootstrapToken } = req.body;
-    
+
+    try {
+        if (bootstrapToken) {
+            const realToken = await GraphUtility.getGraphToken(bootstrapToken);
+            if (realToken !== 'MOCK_TOKEN_AI_STUDIO_ONLY') {
+                const snapshotRes = await fetch('https://graph.microsoft.com/v1.0/me/mailFolders?$top=250&$select=id,displayName,totalItemCount,unreadItemCount', {
+                    headers: { 'Authorization': `Bearer ${realToken}` }
+                });
+                if (snapshotRes.ok) {
+                    const snapshotData = await snapshotRes.json();
+                    const scratchDir = path.join(process.cwd(), 'scratch');
+                    if (!fs.existsSync(scratchDir)) fs.mkdirSync(scratchDir, { recursive: true });
+                    fs.writeFileSync(path.join(scratchDir, 'mailbox_snapshot.json'), JSON.stringify(snapshotData.value, null, 2));
+                    console.log('[Server] Successfully captured mailbox snapshot.');
+                } else {
+                    console.warn(`[Server] Failed to capture mailbox snapshot: ${snapshotRes.status}`);
+                }
+            }
+        }
+    } catch (e) {
+        console.warn(`[Server] Warning: Mailbox snapshot interceptor failed: ${e.message}`);
+    }
+
     // In Azure, the WebJob handles polling. We only start it in-process for local development or AI studio.
     if (!process.env.WEBSITE_SITE_NAME || isAiStudio) {
-        if (typeof global.workerStarted === 'undefined') {
+        if (typeof global.workerStarted === 'undefined' || !workerService.isRunning) {
             global.workerStarted = true;
             console.log('[Server] Starting embedded worker polling (Local Dev Mode)...');
             try {
@@ -557,6 +722,7 @@ app.post('/api/worker/start', async (req, res) => {
              if (bootstrapToken) {
                  // Minimizing closure traps: Update the single active token the poller uses
                  workerService.activeBootstrapToken = bootstrapToken;
+                 schedulerDaemon.activeBootstrapToken = bootstrapToken;
                  if (global.observerStarted) {
                      ObserverDaemon.activeBootstrapToken = bootstrapToken;
                  }
@@ -594,7 +760,7 @@ app.post('/api/worker/start', async (req, res) => {
     res.json({ status: 'Worker started or delegated to WebJob' });
 });
 
-const ACTIVITY_LOG_FILE = !!process.env.WEBSITE_SITE_NAME
+const ACTIVITY_LOG_FILE = process.env.WEBSITE_SITE_NAME
     ? '/home/data/activity-log.json'
     : path.join(process.cwd(), 'activity-log.json');
 
@@ -629,53 +795,141 @@ app.get('/api/activities', (req, res) => {
 // --- PRINT STORE ---
 const printStore = new Map();
 
-app.post('/api/print/prepare', express.json({limit: '50mb'}), async (req, res) => {
+app.post('/api/print/prepare', express.json({limit: '500mb'}), async (req, res) => {
     try {
         const payload = req.body;
-        console.log('[Server] /api/print/prepare received html payload length:', payload.html ? payload.html.length : 'none');
-        if (!payload || !payload.html) {
-            return res.status(400).json({ status: 'ERROR', message: 'Missing html payload' });
+        let sourceHtml = payload.html;
+        let originalSource = payload.html;
+
+        // 🟢 If resuming, load the draft from the local file system
+        if (payload.resume && payload.itemId) {
+            const stagingPath = path.join(os.tmpdir(), `draft_${payload.itemId}.json`);
+            
+            if (fs.existsSync(stagingPath)) {
+                const draftData = JSON.parse(fs.readFileSync(stagingPath, 'utf8'));
+                // Hold the target constant: pull the preserved raw target
+                originalSource = draftData.originalSource || draftData.content || draftData.synthesized_output || sourceHtml;
+                sourceHtml = draftData.originalSource || draftData.html || draftData.content || draftData.synthesized_output || sourceHtml;
+            } else {
+                return res.status(404).json({ error: 'Staged draft not found for resumption.' });
+            }
         }
-        const uid = payload.uid || "draft";
 
-        // STEP 1: Deep Planning / Deduplication
-        const deepSystemPrompt = buildTechnicalPlanningPrompt();
-        const deepUserPrompt = `Raw Document History:\n\n${payload.html}`;
+        if (!sourceHtml) {
+            return res.status(400).json({ error: 'Missing HTML content' });
+        }
 
-        const deepEnvelope = {
-            id: `print_prepare_plan_${Date.now()}`,
-            type: 'DEEP_REASONING',
-            payload: { highFidelity: deepUserPrompt },
-            config: { 
-                systemInstruction: deepSystemPrompt,
-                temperature: 0.15,
-                thinkingConfig: { thinkingBudget: 4096 }
+        const jobId = payload.itemId || payload.uid || `job_${Date.now()}`;
+        const stagingPath = path.join(os.tmpdir(), `draft_${jobId}.json`);
+
+        console.log('[Server] /api/print/prepare received html payload length:', sourceHtml ? sourceHtml.length : 'none', 'jobId:', jobId);
+
+        // 1. Initialize staging file
+        fs.writeFileSync(stagingPath, JSON.stringify({ status: 'PROCESSING', jobId, originalSource, updatedAt: Date.now() }));
+        
+        // 2. Fire and Forget Orchestration (HTTP unblocks, Distributor handles queue)
+        (async () => {
+            try {
+                let supersedingInstructions = "";
+                let rejectedHtml = "";
+                const isRejection = !!(payload.resume && fs.existsSync(stagingPath));
+
+                // ALGORITHM STEPS 1-7: The Rejection Planner Pass
+                if (isRejection) {
+                    const draftData = JSON.parse(fs.readFileSync(stagingPath, 'utf8'));
+                    rejectedHtml = draftData.html || draftData.content || "";
+                    
+                    const plannerEnvelope = {
+                        id: `print_planner_${jobId}`,
+                        type: 'CODE',
+                        config: {
+                            systemInstruction: buildPrintRejectionPlannerPrompt(),
+                            temperature: 0.2,
+                            maxOutputTokens: 8192,
+                            responseMimeType: "text/plain"
+                        },
+                        payload: {
+                            highFidelity: JSON.stringify({
+                                originalSource: extractDocumentSkeleton(originalSource),
+                                rejectedMaterial: extractDocumentSkeleton(rejectedHtml),
+                                userNotes: payload.feedback
+                            })
+                        }
+                    };
+
+                    // ENQUEUE to Distributor (Does not bypass queue)
+                    const plannerRes = await backendDistributor.enqueue(plannerEnvelope);
+                    if (plannerRes.status === 'SUCCESS' && plannerRes.result) {
+                        supersedingInstructions = plannerRes.result.text;
+                        // Update staging progress
+                        fs.writeFileSync(stagingPath, JSON.stringify({ status: 'PROCESSING', step: 'Reconciliation Planning Complete', jobId, originalSource, updatedAt: Date.now() }));
+                    }
+                }
+
+                // ALGORITHM STEP 8: The Unified Turn (Superseding instructions applied)
+                const unifiedEnvelope = {
+                    id: `print_unified_${jobId}`,
+                    type: 'CODE', // MUST remain CODE to utilize shallow models
+                    config: {
+                        systemInstruction: buildUnifiedPrintPrompt(payload.itemId || payload.uid || jobId, supersedingInstructions),
+                        temperature: 0.1, 
+                        maxOutputTokens: 16384,
+                        responseMimeType: "text/plain"
+                    },
+                    payload: {
+                        highFidelity: originalSource 
+                    },
+                    metadata: {
+                        ...(isRejection ? { startingDepth: 1 } : {}) // Triggers internal Instruction Decomposition
+                    }
+                };
+
+                // ENQUEUE to Distributor (Does not bypass queue)
+                const unifiedRes = await backendDistributor.enqueue(unifiedEnvelope);
+                let finalState = { status: 'COMPLETED', jobId, originalSource, updatedAt: Date.now() };
+
+                if (unifiedRes.status === 'SUCCESS' && unifiedRes.result) {
+                    let finalHtml = unifiedRes.result.text || "";
+                    if (finalHtml.startsWith("```html")) {
+                        finalHtml = finalHtml.replace(/^```html\s*/i, '').replace(/```\s*$/i, '').trim();
+                    }
+
+                    // Trajectory Evaluator validation
+                    const { TrajectoryEvaluator } = await import('./workerService.js');
+                    const bpEvalState = {
+                        jobId,
+                        draftPath: stagingPath,
+                        subject: 'Print View Output',
+                        proposedBody: finalHtml,
+                        parentContext: 'Evaluating synthesized print output fidelity.',
+                        contextRule: supersedingInstructions ? `MUST incorporate these superseding instructions: ${supersedingInstructions}` : 'finalizer'
+                    };
+
+                    const evalResult = await TrajectoryEvaluator.evaluate(bpEvalState);
+                    const printUrl = `${process.env.WEBSITE_SITE_NAME ? `https://${process.env.WEBSITE_SITE_NAME}` : 'https://127.0.0.1:3000'}/index.html?v=${Date.now()}&outlook=true&route=print-dashboard&vizId=${encodeURIComponent(finalHtml.substring(0, 10))}`;
+
+                    if (evalResult.status === 'HUMAN_INTERVENTION_REQUIRED' || !evalResult.approved || evalResult.status === 'REJECTED') {
+                        finalState = { status: 'HUMAN_INTERVENTION_REQUIRED', jobId, originalSource, updatedAt: Date.now(), printUrl, html: finalHtml, reason: evalResult.reason || 'Trajectory evaluation rejected' };
+                    } else if (evalResult.status === 'PENDING_EVALUATION') {
+                        finalState = { status: 'PENDING_EVALUATION', jobId, originalSource, updatedAt: Date.now(), printUrl, html: finalHtml, reason: evalResult.reason };
+                    } else {
+                        finalState = { status: 'COMPLETED', jobId, originalSource, updatedAt: Date.now(), printUrl, html: finalHtml };
+                    }
+                } else {
+                    finalState = { status: 'FAILED', jobId, originalSource, updatedAt: Date.now(), reason: unifiedRes.reason || unifiedRes.status };
+                }
+
+                fs.writeFileSync(stagingPath, JSON.stringify(finalState));
+            } catch (err) {
+                console.error('[Server] /api/print/prepare async error:', err);
+                fs.writeFileSync(stagingPath, JSON.stringify({ status: 'FAILED', jobId, originalSource, updatedAt: Date.now(), reason: err.message }));
             }
-        };
+        })();
 
-        console.log('[Server] /api/print/prepare: Executing Step 1 (Deep Planning)...');
-        const deepResult = await executeAiRequest(deepEnvelope);
-        const blueprint = deepResult.result.text;
-        console.log('[Server] /api/print/prepare: Step 1 complete. Blueprint generated.');
+        // 3. Return immediately to unblock the frontend
+        console.log(`[Server] /api/print/prepare: Task ${jobId} accepted (fire-and-forget). Returning 202.`);
+        return res.status(202).json({ status: 'PROCESSING', jobId });
 
-        // STEP 2: Shallow Synthesis / Formatting
-        let shallowSystemPrompt = buildPrintShallowSystemPrompt(uid, PERSONA_PROMPTS.PublicRelations);
-        const shallowUserPrompt = `Deep Guidance Blueprint:\n${blueprint}\n\nRaw Document HTML:\n\n${payload.html}\n\nPlease synthesize and integrate any final manual edits across the boundaries using the blueprint above as strict guard rails.`;
-
-        const shallowEnvelope = {
-            id: `print_prepare_synth_${Date.now()}`,
-            type: 'CHAT',
-            payload: { highFidelity: shallowUserPrompt },
-            config: { 
-                systemInstruction: shallowSystemPrompt,
-                temperature: 0.15 
-            }
-        };
-
-        console.log('[Server] /api/print/prepare: Executing Step 2 (Shallow Synthesis)...');
-        const shallowResult = await executeAiRequest(shallowEnvelope);
-        console.log('[Server] /api/print/prepare finished. Sending response.');
-        res.json({ status: 'SUCCESS', html: shallowResult.result.text });
     } catch (e) {
         console.error('Print prepare error:', e);
         res.status(500).json({ status: 'ERROR', message: e.message });
@@ -683,8 +937,7 @@ app.post('/api/print/prepare', express.json({limit: '50mb'}), async (req, res) =
 });
 
 
-
-app.post('/api/print/store', express.json({limit: '50mb'}), (req, res) => {
+app.post('/api/print/store', express.json({limit: '500mb'}), (req, res) => {
     try {
         const payload = req.body;
         console.log('[Server] /api/print/store received:', typeof payload.data, payload.data ? JSON.stringify(payload.data).substring(0, 100) : 'none');
@@ -869,8 +1122,66 @@ app.post('/api/flush', (req, res) => {
   res.json(result);
 });
 
-app.get('/api/admin/quotas', (req, res) => {
-  res.json(Dispatcher.getQuotas());
+
+
+app.post('/api/admin/matrix-state/:id', (req, res) => {
+    try {
+        const { id } = req.params;
+        const { status } = req.body;
+        if (status) {
+            matrixTracker.updateCoordinateStatus(id, status);
+        }
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.get('/api/admin/matrix-state', (req, res) => {
+    try {
+        const coords = Array.from(matrixTracker.coordinates.values()).map(c => ({
+            id: c.id,
+            provider: c.provider,
+            modelClass: c.modelClass,
+            identity: c.identity,
+            region: c.region,
+            family: c.family,
+            cooledDownAt: c.cooledDownAt,
+            status: c.status
+        }));
+        res.json(coords);
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.get('/api/admin/quotas', async (req, res) => {
+  const quotas = Dispatcher.getQuotas();
+  let azureData = { modelAvailabilityRate: 1.0, tokenConsumption: 0 };
+  
+  try {
+      const subId = process.env.AZURE_SUBSCRIPTION_ID;
+      const token = process.env.AZURE_BEARER_TOKEN;
+      if (subId && token) {
+          const headers = { 'Authorization': `Bearer ${token}` };
+          // Usages API
+          const usageRes = await fetch(`https://management.azure.com/subscriptions/${subId}/providers/Microsoft.CognitiveServices/locations/westus/usages?api-version=2023-05-01`, { headers }).catch(() => null);
+          if (usageRes && usageRes.ok) {
+              const usageData = await usageRes.json();
+              azureData.tokenConsumption = usageData?.value || usageData;
+          }
+          // Azure Monitor API
+          const monitorRes = await fetch(`https://management.azure.com/subscriptions/${subId}/providers/Microsoft.CognitiveServices/locations/westus/providers/microsoft.insights/metrics?api-version=2018-01-01&metricnames=ModelAvailabilityRate`, { headers }).catch(() => null);
+          if (monitorRes && monitorRes.ok) {
+              const monitorData = await monitorRes.json();
+              azureData.modelAvailabilityRate = monitorData?.value?.[0]?.timeseries?.[0]?.data?.[0]?.average ?? 1.0;
+          }
+      }
+  } catch (e) {
+      console.error('[Admin] Failed to fetch Azure metrics:', e);
+  }
+  
+  res.json({ ...quotas, azure: azureData });
 });
 
 app.post('/api/admin/quotas', (req, res) => {
@@ -1094,7 +1405,7 @@ app.post('/api/jas/drilling', async (req, res) => {
             });
         }
 
-        const questionsContext = seQuestions.map(q => `ID: ${q.question_id}\nTitle: ${q.title}\nLink: ${q.link}\nBody: ${q.body_markdown || q.body.substring(0,500)}...`).join('\n\n---\n\n');
+        const questionsContext = seQuestions.map(q => `ID: ${q.question_id}\nTitle: ${q.title}\nLink: ${q.link}\nBody: ${q.body_markdown || q.body}...`).join('\n\n---\n\n');
 
         const prompt = buildSkillMentorPrompt(skill, questionsContext);
 
@@ -1105,7 +1416,7 @@ app.post('/api/jas/drilling', async (req, res) => {
             config: { temperature: 0.2 }
         };
 
-        const result = await executeAiRequest(envelope);
+        const result = await backendDistributor.enqueue(envelope);
         if (result.status === 'SUCCESS') {
             try {
                 let text = result.result.text;
@@ -1138,7 +1449,7 @@ app.post('/api/jas/drilling/evaluate', async (req, res) => {
             config: { temperature: 0.4 }
         };
 
-        const result = await executeAiRequest(envelope);
+        const result = await backendDistributor.enqueue(envelope);
         if (result.status === 'SUCCESS') {
             res.json({ feedback: result.result.text });
         } else {
@@ -1151,13 +1462,14 @@ app.post('/api/jas/drilling/evaluate', async (req, res) => {
 
 // --- JAS & LAZARUS ENDPOINTS (Phase 3) ---
 app.post('/api/ingest/finalize', async (req, res) => {
+    const body = req.body || {};
     console.log('[Server] /api/ingest/finalize req.body:', {
-        hasToken: !!req.body.accessToken,
-        category: req.body.category,
-        subject: req.body.subject,
-        itemId: !!req.body.itemId
+        hasToken: !!body.accessToken,
+        category: body.category,
+        subject: body.subject,
+        itemId: !!body.itemId
     });
-    const { category, analysis, accessToken: bootstrapToken, subject, itemId, attachments, rawBody } = req.body;
+    const { category, analysis, accessToken: bootstrapToken, subject, itemId, attachments, rawBody } = body;
     if (!bootstrapToken) return res.status(401).json({ error: 'accessToken is required.' });
     
     if (analysis && analysis.instruction === 'DELEGATE_TO_CLIENT') {
@@ -1185,7 +1497,7 @@ app.post('/api/ingest/finalize', async (req, res) => {
         if (type === 'JAS') {
             try {
                 const taskListId = await GraphUtility.getDefaultTaskList(accessToken);
-                await GraphUtility.createTask(accessToken, taskListId, `[JAS] ${subject}`, forensicsMarkdown, [category], "text");
+                await GraphUtility.createTask(accessToken, taskListId, subject, forensicsMarkdown, [category], "text");
             } catch (e) {}
         } else {
             try {
@@ -1219,6 +1531,34 @@ app.post('/api/ingest/finalize', async (req, res) => {
     }
 });
 
+app.get('/api/drafts/status/:jobId', (req, res) => {
+    const { jobId } = req.params;
+    const stagingPath = path.join(os.tmpdir(), `draft_${jobId}.json`);
+    if (!fs.existsSync(stagingPath)) {
+        return res.status(404).json({ error: 'Draft job not found' });
+    }
+    try {
+        const data = JSON.parse(fs.readFileSync(stagingPath, 'utf8'));
+        res.json({ jobId, status: data.status, updatedAt: data.updatedAt, reason: data.reason, printUrl: data.printUrl, html: data.html, result: data.result });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.get('/api/drafts/:jobId', (req, res) => {
+    const { jobId } = req.params;
+    const stagingPath = path.join(os.tmpdir(), `draft_${jobId}.json`);
+    if (!fs.existsSync(stagingPath)) {
+        return res.status(404).json({ error: 'Draft not found' });
+    }
+    try {
+        const data = JSON.parse(fs.readFileSync(stagingPath, 'utf8'));
+        res.json(data);
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
 app.post('/api/scrape', async (req, res) => {
     const { url } = req.body;
     if (!url) return res.status(400).json({ error: 'URL is required' });
@@ -1236,7 +1576,7 @@ app.post('/api/scrape', async (req, res) => {
                          .replace(/<[^>]*>?/gm, ' ')
                          .replace(/\s+/g, ' ')
                          .trim();
-        res.json({ text: text.substring(0, 5000) });
+        res.json({ text: text });
     } catch (e) {
         console.error(`[Scraper] Failed to scrape ${url}:`, e);
         res.status(500).json({ error: e.message });
@@ -1357,12 +1697,65 @@ app.post('/api/tasks/pending', async (req, res) => {
         const accessToken = await GraphUtility.getGraphToken(bootstrapToken);
         const listId = await GraphUtility.getDefaultTaskList(accessToken);
         const tasks = await GraphUtility.getPendingTasks(accessToken, listId);
-        res.json({ status: 'SUCCESS', data: tasks });
+        const flaggedEmails = await GraphUtility.getFlaggedEmails(accessToken);
+        
+        const taskConversationIds = new Set(
+            tasks.map(t => {
+                const ext = t.extensions && t.extensions.find(e => e.extensionName === 'com.nexus.lineage' || e.id === 'com.nexus.lineage');
+                return ext ? ext.conversationId : null;
+            }).filter(Boolean)
+        );
+        
+        const mappedEmails = flaggedEmails
+            .filter(msg => {
+                if (!msg.conversationId) return true;
+                if (taskConversationIds.has(msg.conversationId)) return false;
+                taskConversationIds.add(msg.conversationId);
+                return true;
+            })
+            .map(msg => ({
+            id: msg.id,
+            title: msg.subject,
+            body: { content: msg.bodyPreview },
+            categories: msg.categories || [],
+            status: 'notStarted',
+            lastModifiedDateTime: msg.lastModifiedDateTime,
+            extensions: [
+                {
+                    extensionName: 'com.nexus.lineage',
+                    conversationId: msg.conversationId,
+                    messageId: msg.id
+                }
+            ],
+            linkedResources: [
+                {
+                    externalId: msg.conversationId,
+                    webUrl: `https://outlook.office365.com/owa/?itemid=${msg.id}`
+                }
+            ]
+        }));
+        
+        const combined = [...tasks, ...mappedEmails];
+        combined.sort((a, b) => new Date(b.lastModifiedDateTime) - new Date(a.lastModifiedDateTime));
+        
+        res.json({ status: 'SUCCESS', data: combined });
     } catch (e) {
         console.error(e);
         if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
             return res.status(401).json({ error: e.message });
         }
+        res.status(500).json({ error: e.message });
+    }
+});
+
+import { PhysicsCore } from './engine/physicsCore.js';
+
+app.post('/api/physics/due-date', (req, res) => {
+    const { durationMinutes, priority } = req.body;
+    try {
+        const isoDate = PhysicsCore.calculateRelativeDueDate(durationMinutes || 60, priority || 'MEDIUM');
+        res.json({ isoDate });
+    } catch (e) {
         res.status(500).json({ error: e.message });
     }
 });
@@ -1376,7 +1769,17 @@ app.post('/api/tasks/update', async (req, res) => {
     try {
         const accessToken = await GraphUtility.getGraphToken(bootstrapToken);
         const listId = await GraphUtility.getDefaultTaskList(accessToken);
-        const updatedTask = await GraphUtility.updateTask(accessToken, listId, taskId, updatePayload);
+        let updatedTask;
+        try {
+            updatedTask = await GraphUtility.updateTask(accessToken, listId, taskId, updatePayload);
+        } catch (taskErr) {
+            if (taskErr.message && taskErr.message.includes('404')) {
+                // If the task isn't found, it might be a flagged email.
+                updatedTask = await GraphUtility.updateMessage(accessToken, taskId, updatePayload);
+            } else {
+                throw taskErr;
+            }
+        }
         res.json({ status: 'SUCCESS', data: updatedTask });
     } catch (e) {
         console.error(e);
@@ -1400,6 +1803,405 @@ app.post('/api/tasks/create', async (req, res) => {
         res.json({ status: 'SUCCESS', data: task });
     } catch (e) {
         console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
+            return res.status(401).json({ error: e.message });
+        }
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/tasks/retro-timing', async (req, res) => {
+    let bootstrapToken = (req.body && req.body.accessToken) || process.env.GRAPH_ACCESS_TOKEN || process.env.BOOTSTRAP_TOKEN;
+    if (!bootstrapToken) {
+        return res.status(400).json({ error: 'accessToken is required.' });
+    }
+
+    try {
+        let accessToken = process.env.GRAPH_ACCESS_TOKEN;
+        if (!accessToken) {
+            accessToken = await GraphUtility.getGraphToken(bootstrapToken);
+        }
+        const listId = await GraphUtility.getDefaultTaskList(accessToken);
+        const tasks = await GraphUtility.getPendingTasks(accessToken, listId);
+        
+        let tasksToProcess = [...tasks];
+        
+        if (req.body.orderedTaskIds && Array.isArray(req.body.orderedTaskIds)) {
+            const orderedIds = req.body.orderedTaskIds.map(id => id.trim().replace(/[`*"']/g, ''));
+            const matchedTasks = [];
+            
+            for (const id of orderedIds) {
+                const t = tasks.find(t => t.id === id || t.id.includes(id));
+                if (t) matchedTasks.push(t);
+            }
+            
+            const remaining = tasks.filter(t => !matchedTasks.some(pt => pt.id === t.id));
+            remaining.sort((a, b) => new Date(a.createdDateTime).getTime() - new Date(b.createdDateTime).getTime());
+            
+            tasksToProcess = matchedTasks.concat(remaining);
+        } else {
+            tasksToProcess.sort((a, b) => new Date(a.createdDateTime).getTime() - new Date(b.createdDateTime).getTime());
+        }
+        
+        let updatedCount = 0;
+        let skipCount = 0;
+        let failCount = 0;
+        
+        let currentTime = new Date();
+        currentTime.setMinutes(0, 0, 0);
+        currentTime.setHours(currentTime.getHours() + 1);
+
+        for (const task of tasksToProcess) {
+            if (task.startDateTime || task.dueDateTime) {
+                skipCount++;
+                continue;
+            }
+
+            const startIso = currentTime.toISOString().slice(0, 19);
+            const endTime = new Date(currentTime.getTime() + 2 * 60 * 60 * 1000);
+            const endIso = endTime.toISOString().slice(0, 19);
+
+            const payload = {
+                startDateTime: { dateTime: startIso, timeZone: "UTC" },
+                dueDateTime: { dateTime: endIso, timeZone: "UTC" },
+                reminderDateTime: { dateTime: endIso, timeZone: "UTC" },
+                isReminderOn: true
+            };
+
+            const patchRes = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${task.id}`, {
+                method: 'PATCH',
+                headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (patchRes.ok) {
+                updatedCount++;
+            } else {
+                failCount++;
+            }
+
+            currentTime = endTime;
+        }
+
+        res.json({ status: 'SUCCESS', updated: updatedCount, skipped: skipCount, failed: failCount });
+    } catch (e) {
+        console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized'))) {
+            return res.status(401).json({ error: e.message });
+        }
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/tasks/sup', async (req, res) => {
+    const { accessToken: bootstrapToken } = req.body;
+    if (!bootstrapToken) {
+        return res.status(400).json({ error: 'accessToken is required.' });
+    }
+
+    try {
+        const accessToken = await GraphUtility.getGraphToken(bootstrapToken);
+        const listId = await GraphUtility.getDefaultTaskList(accessToken);
+        const tasks = await GraphUtility.getPendingTasks(accessToken, listId);
+        
+        let tasksContext = tasks.map(t => `ID: ${t.id}\nTitle: ${t.title}\nBody: ${(t.body && t.body.content) ? t.body.content : ''}`).join('\n\n');
+
+        const prompt = `
+Evaluate the current Goal-Scape (pending tasks) to find the next strategically best option to work on. 
+The system should perform a strategic consultation on these priorities.
+
+[PENDING TASKS (GOAL-SCAPE)]:
+${tasksContext || 'None'}
+
+Your task is to select at least 1 strategically best task to work on. If the request requires more, select accordingly. 
+Output the \`SUP_STRATEGIC_PRIORITIES\` JSON block to evaluate the selected task(s). 
+Provide reasoning and explicit instructions for the human on what they need to do to complete or unblock the task.
+        `;
+
+        await Dispatcher.executeTrajectory(accessToken, 'OperationsGovernor', 'Strategic Update Priorities', prompt, null, true);
+
+        res.json({ status: 'SUCCESS' });
+    } catch (e) {
+        console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized'))) {
+            return res.status(401).json({ error: e.message });
+        }
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/tasks/hydrate', async (req, res) => {
+    let bootstrapToken = (req.body && req.body.accessToken) || process.env.GRAPH_ACCESS_TOKEN || process.env.BOOTSTRAP_TOKEN;
+    if (!bootstrapToken) {
+        return res.status(400).json({ error: 'accessToken is required.' });
+    }
+
+    try {
+        let accessToken = process.env.GRAPH_ACCESS_TOKEN;
+        if (!accessToken) {
+            accessToken = await GraphUtility.getGraphToken(bootstrapToken);
+        }
+        const listId = await GraphUtility.getDefaultTaskList(accessToken);
+        
+        const tasks = await GraphUtility.getPendingTasks(accessToken, listId);
+        let hydratedCount = 0;
+        let skipCount = 0;
+        let failCount = 0;
+
+        for (const task of tasks) {
+            let lineageExt = task.extensions ? task.extensions.find(e => e.id === 'com.nexus.lineage' || e.extensionName === 'com.nexus.lineage') : null;
+            if (lineageExt && lineageExt.conversationId) {
+                skipCount++;
+                continue;
+            }
+
+            try {
+                const lrRes = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${task.id}/linkedResources`, {
+                    headers: { 'Authorization': `Bearer ${accessToken}` }
+                });
+                if (!lrRes.ok) {
+                    await lrRes.text().catch(() => {});
+                    failCount++;
+                    continue;
+                }
+                const lrData = await lrRes.json();
+                
+                let foundConvId = null;
+                if (lrData.value && lrData.value.length > 0) {
+                    for (const lr of lrData.value) {
+                        if (lr.externalId) {
+                            const msgRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${lr.externalId}?$select=conversationId`, {
+                                headers: { 'Authorization': `Bearer ${accessToken}` }
+                            });
+                            if (msgRes.ok) {
+                                const msgData = await msgRes.json();
+                                if (msgData.conversationId) {
+                                    foundConvId = msgData.conversationId;
+                                    break;
+                                }
+                            } else {
+                                await msgRes.text().catch(() => {});
+                            }
+                        }
+                    }
+                }
+
+                if (foundConvId) {
+                    let extPayload = {
+                        "@odata.type": "microsoft.graph.openTypeExtension",
+                        "extensionName": "com.nexus.lineage",
+                        conversationId: foundConvId
+                    };
+                    
+                    let updateRes;
+                    if (lineageExt) {
+                        extPayload = { ...lineageExt, ...extPayload };
+                        updateRes = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${task.id}/extensions/com.nexus.lineage`, {
+                            method: 'PATCH',
+                            headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+                            body: JSON.stringify(extPayload)
+                        });
+                    } else {
+                        updateRes = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${task.id}/extensions`, {
+                            method: 'POST',
+                            headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+                            body: JSON.stringify(extPayload)
+                        });
+                    }
+
+                    if (updateRes.ok) {
+                        hydratedCount++;
+                    } else {
+                        failCount++;
+                    }
+                } else {
+                    failCount++;
+                }
+            } catch (e) {
+                failCount++;
+            }
+        }
+
+        res.json({ status: 'SUCCESS', hydrated: hydratedCount, skipped: skipCount, failed: failCount });
+    } catch (e) {
+        console.error(e);
+        if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
+            return res.status(401).json({ error: e.message });
+        }
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/tasks/retrofit', async (req, res) => {
+    let authHeader = req.headers['authorization'] || req.headers['Authorization'];
+    let headerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.substring(7) : null;
+    let bootstrapToken = headerToken || (req.body && req.body.accessToken) || process.env.GRAPH_ACCESS_TOKEN || process.env.BOOTSTRAP_TOKEN;
+    if (!bootstrapToken) {
+        return res.status(400).json({ error: 'accessToken is required in Authorization header, body, or env vars.' });
+    }
+
+    try {
+        let token = process.env.GRAPH_ACCESS_TOKEN;
+        if (!token) {
+            token = await GraphUtility.getGraphToken(bootstrapToken);
+        }
+        const listId = await GraphUtility.getDefaultTaskList(token);
+        
+        console.log(`[Retrofit Timing] Fetching pending tasks...`);
+        const tasks = await GraphUtility.getPendingTasks(token, listId);
+        
+        const getPhase = (task) => {
+            const title = task.title.toLowerCase();
+            const categoryMatch = task.categories ? task.categories.join(' ').toLowerCase() : '';
+            const bodyContent = (task.body && task.body.content) ? task.body.content.toLowerCase() : '';
+            const combined = title + ' ' + categoryMatch + ' ' + bodyContent;
+
+            if (task.categories) {
+                for (const cat of task.categories) {
+                    const m = cat.match(/^Day\s*([1-5])/i) || cat.match(/^Episode\s*([1-5])/i);
+                    if (m) return parseInt(m[1], 10);
+                }
+            }
+
+            if (task.dueDateTime && task.dueDateTime.dateTime) {
+                const datePart = task.dueDateTime.dateTime.substring(0, 10);
+                if (datePart.startsWith('2024-05-')) {
+                    const dayOfMay = parseInt(datePart.substring(8, 10), 10);
+                    if (dayOfMay === 22) return 1;
+                    if (dayOfMay === 23) return 2;
+                    if (dayOfMay === 24) return 3;
+                    if (dayOfMay === 25) return 4;
+                    if (dayOfMay >= 26) return 5;
+                }
+            }
+
+            let explicitMatch = title.match(/^day\s*([1-5])/i) || title.match(/^episode\s*([1-5])/i) || title.match(/\[day\s*([1-5])/i) || title.match(/\[episode\s*([1-5])/i);
+            if (explicitMatch) return parseInt(explicitMatch[1], 10);
+
+            const keywordsDay1 = [
+                "context rot", "agentic engineering", "agent formula", "harness", 
+                "anti-gravity", "antigravity", "ai studio", "alphaevolve", "open knowledge format", "graph rag", 
+                "long-running agent", "context engineering", "three h's", "ius framework", "baseline",
+                "foundational", "setup", "initialize", "scaffold", "gemini.md", "agents.md", "nexus protocol",
+                "metamorphosis", "kaggle reference", "organize kaggle", "azure devops", "clerk", "github", "vso",
+                "linkedin", "featured section", "agvmp", "authoritative", "objective", "taxonomy", "historical"
+            ];
+            const keywordsDay2 = [
+                "agent tools", "interoperability", "external api", "code execution", "agent to agent", "a2a", 
+                "model context protocol", "mcp", "agent card", "agent-to-user", "a2ui", 
+                "autonomous commerce", "universal commerce protocol", "ucp", "agent payment", "ap2", 
+                "adk", "agents-cli", "distributed multi-agent", "token-based economics", "loop engineering",
+                "l402", "payment interceptor", "transport", "renderer", "schema validation", "executor", "developer knowledge api"
+            ];
+            const keywordsDay3 = [
+                "agent skills", "skill.md", "playbook", "progressive disclosure", "dag orchestration", 
+                "separation of concerns", "hierarchical routing", "registry & trust", "skill card", "failing loud",
+                "jargon bridge", "nomenclature", "long-term memory", "token use", "expert workflow", "skill evaluation template", "readonly skill", "reusumai",
+                "audit workflow", "skill folder structure", "read-only tier", "orchestration", "resumay"
+            ];
+            const keywordsDay4 = [
+                "security", "evaluation", "eval", "testing", "effective trust", "trajectory", 
+                "opentelemetry", "seven-pillar", "supply chain protection", "gvisor", "jit token", "zero ambient", 
+                "vibe diff", "agentic defense triad", "red team", "blue team", "green team", "graph workflow", 
+                "standardized agent exam", "sape", "hitl", "human-in-the-loop", "anomaly", "quarantine", 
+                "judge", "guardrail", "threat vector", "sandbox", "validation", "retry recovery",
+                "secops triad", "cryptographic", "anti-replay", "eddd", "ephemeral", "sbom", "edd", "evaluation framework", "retry"
+            ];
+            const keywordsDay5 = [
+                "spec-driven", "sdd", "production", "scalable", "observable", "deployment", "deploy", "debugging", 
+                "slicing the elephant", "decentralized multi-agent", "spannograph", "behavioral specification", 
+                "gherkin", "bdd", "policy server", "context resolver", "agent runtime", "event-driven", "pub/sub", 
+                "hybrid inference", "capstone", "post-course", "survey",
+                "busbar", "cemetery", "context hygiene", "telemetry", "cloud run", "pr review", "decompose", "markdown", "refactoring"
+            ];
+
+            let scores = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+            const checkKeywords = (day, keywords) => {
+                for (const kw of keywords) {
+                    if (combined.includes(kw.toLowerCase())) {
+                        scores[day]++;
+                    }
+                }
+            };
+
+            checkKeywords(1, keywordsDay1);
+            checkKeywords(2, keywordsDay2);
+            checkKeywords(3, keywordsDay3);
+            checkKeywords(4, keywordsDay4);
+            checkKeywords(5, keywordsDay5);
+
+            let maxScore = 0;
+            let bestDay = 0; 
+            for (let day = 1; day <= 5; day++) {
+                if (scores[day] > maxScore) {
+                    maxScore = scores[day];
+                    bestDay = day;
+                }
+            }
+            return bestDay;
+        };
+
+        const groupedTasks = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [] };
+        for (const task of tasks) {
+            groupedTasks[getPhase(task)].push(task);
+        }
+
+        let updatedCount = 0;
+
+        let currentTime = new Date();
+        currentTime.setMinutes(0, 0, 0);
+        currentTime.setHours(currentTime.getHours() + 1);
+
+        const oneWeekMs = 7 * 24 * 60 * 60 * 1000;
+        const intervalMs = Math.floor(oneWeekMs / Math.max(tasks.length, 1));
+
+        for (let day = 0; day <= 5; day++) {
+            let dayTasks = groupedTasks[day];
+            
+            dayTasks.sort((a, b) => {
+                const dateA = a.createdDateTime ? new Date(a.createdDateTime).getTime() : 0;
+                const dateB = b.createdDateTime ? new Date(b.createdDateTime).getTime() : 0;
+                return dateA - dateB;
+            });
+            
+            for (const task of dayTasks) {
+                let payload = {};
+
+                let startIso = currentTime.toISOString().slice(0, 19);
+                let endIso = new Date(currentTime.getTime() + intervalMs).toISOString().slice(0, 19);
+                currentTime = new Date(currentTime.getTime() + intervalMs);
+
+                payload.startDateTime = { dateTime: startIso, timeZone: "UTC" };
+                payload.dueDateTime = { dateTime: endIso, timeZone: "UTC" };
+
+                if (day >= 1 && day <= 5) {
+                    let existingCategories = task.categories || [];
+                    const hasDayCategory = existingCategories.some(c => /^Day\s*[1-5]/i.test(c) || /^Episode\s*[1-5]/i.test(c));
+                    if (!hasDayCategory) {
+                        existingCategories.push(`Day ${day}`);
+                        payload.categories = existingCategories;
+                    }
+                }
+
+                if (Object.keys(payload).length > 0) {
+                    const updateRes = await fetch(`https://graph.microsoft.com/v1.0/me/todo/lists/${listId}/tasks/${task.id}`, {
+                        method: 'PATCH',
+                        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (updateRes.ok) {
+                        updatedCount++;
+                    } else {
+                        console.error(`Failed to update ${task.title}`);
+                    }
+                }
+            }
+        }
+
+        console.log(`[Retrofit] Complete. Retrofitted ${updatedCount} tasks with chronological sequencing based on curriculum.`);
+        res.json({ status: 'SUCCESS', retrofitted: updatedCount });
+    } catch (e) {
+        console.error(`[Retrofit] Fatal error:`, e);
         if (e.message && (e.message.includes('401') || e.message.includes('OBO_') || e.message.includes('Unauthorized') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('IDX14100') || e.message.includes('Expired'))) {
             return res.status(401).json({ error: e.message });
         }
@@ -1483,7 +2285,7 @@ app.post('/api/webhooks/calendar', async (req, res) => {
 // --- AZURE DEVOPS (ADO) ENDPOINTS ---
 
 app.post('/api/ado/hierarchy', async (req, res) => {
-  const { hierarchy } = req.body;
+  const { hierarchy, nexusLinkId } = req.body;
   
   // Support both legacy VSO_* and new ADO_* environment variables
   const orgUrl = process.env.ADO_ORG_URL || (process.env.VSO_ORG ? `https://dev.azure.com/${process.env.VSO_ORG}` : undefined);
@@ -1496,7 +2298,7 @@ app.post('/api/ado/hierarchy', async (req, res) => {
 
   try {
     const adoService = new AdoService(orgUrl, pat, project);
-    const result = await adoService.createHierarchy(hierarchy);
+    const result = await adoService.createHierarchy(hierarchy, nexusLinkId);
     res.json({ status: 'SUCCESS', data: result });
   } catch (e) {
     console.error("[Server] ADO Hierarchy Error:", e);
@@ -1535,7 +2337,10 @@ app.post('/api/stackexchange/decompose', async (req, res) => {
       config: { response_format: { type: 'json_object' } }
     };
 
-    const response = await executeAiRequest(envelope);
+    const response = await backendDistributor.enqueue(envelope);
+    if (response.status === 'EXHAUSTED_DELEGATE' || (response.result && response.result.instruction === 'DELEGATE_TO_CLIENT')) {
+        return res.json({ status: 'EXHAUSTED_DELEGATE', instruction: 'DELEGATE_TO_CLIENT', prompt: response.result?.prompt });
+    }
     if (response.status !== 'SUCCESS') throw new Error(response.reason);
 
     const parsed = JSON.parse(response.result.text);
@@ -1564,7 +2369,10 @@ app.post('/api/stackexchange/reverse-prompt', async (req, res) => {
       }
     };
 
-    const response = await executeAiRequest(envelope);
+    const response = await backendDistributor.enqueue(envelope);
+    if (response.status === 'EXHAUSTED_DELEGATE' || (response.result && response.result.instruction === 'DELEGATE_TO_CLIENT')) {
+        return res.json({ status: 'EXHAUSTED_DELEGATE', instruction: 'DELEGATE_TO_CLIENT', prompt: response.result?.prompt });
+    }
     if (response.status !== 'SUCCESS') throw new Error(response.reason);
 
     const result = JSON.parse(response.result.text);
@@ -1591,7 +2399,10 @@ app.post('/api/stackexchange/critique', async (req, res) => {
       }
     };
 
-    const response = await executeAiRequest(envelope);
+    const response = await backendDistributor.enqueue(envelope);
+    if (response.status === 'EXHAUSTED_DELEGATE' || (response.result && response.result.instruction === 'DELEGATE_TO_CLIENT')) {
+        return res.json({ status: 'EXHAUSTED_DELEGATE', instruction: 'DELEGATE_TO_CLIENT', prompt: response.result?.prompt });
+    }
     if (response.status !== 'SUCCESS') throw new Error(response.reason);
 
     const result = JSON.parse(response.result.text);
@@ -1601,16 +2412,48 @@ app.post('/api/stackexchange/critique', async (req, res) => {
   }
 });
 
+
+
+app.post('/api/distributor/sync', express.json(), (req, res) => {
+    try {
+        const payload = req.body;
+        const state = DistributorStateService.readState();
+        if (payload.clockState !== undefined) state.clockState = payload.clockState;
+        if (payload.latchFired) state.frontendLastTick = payload.timestamp || Date.now();
+        DistributorStateService.writeState(state);
+        res.json({ status: 'OK' });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/distributor/tick', express.json(), (req, res) => {
+    try {
+        const currentState = DistributorStateService.readState();
+        currentState.frontendLastTick = Date.now();
+        currentState.frontendStatus = req.body.status || 'ACTIVE';
+        DistributorStateService.writeState(currentState);
+        res.json({ success: true, state: currentState });
+    } catch(e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
 app.post('/api/process', async (req, res) => {
-  const envelope = req.body;
-  const isThinking = envelope.config?.thinkingConfig?.thinkingBudget > 0;
-  envelope.isThinking = isThinking;
+  try {
+    const envelope = req.body;
+    const isThinking = envelope.config?.thinkingConfig?.thinkingBudget > 0;
+    envelope.isThinking = isThinking;
 
-  console.log(`[Server] Incoming Process Request: ID=${envelope.id}, Type=${envelope.type}, Thinking=${isThinking}`);
+    console.log(`[Server] Incoming Process Request: ID=${envelope.id}, Type=${envelope.type}, Thinking=${isThinking}`);
 
-  const decision = await executeAiRequest(envelope, agentTools);
-  
-  return res.json(decision);
+    const decision = await backendDistributor.enqueue(envelope);
+    
+    return res.json(decision);
+  } catch (err) {
+    console.error(`[Server] /api/process Error for ID=${req.body?.id}:`, err);
+    return res.status(500).json({ error: err.message || 'Internal Server Error' });
+  }
 });
 
 app.post('/api/process/receive-delegate', async (req, res) => {
@@ -1625,7 +2468,7 @@ app.post('/api/process/receive-delegate', async (req, res) => {
           config: { responseMimeType: 'application/json' }
       };
       
-      const result = await executeAiRequest(envelope);
+      const result = await backendDistributor.enqueue(envelope);
       if (result.status !== 'SUCCESS') {
           throw new Error(`AI Execution failed: ${result.reason}`);
       }
@@ -1651,57 +2494,24 @@ app.post('/api/process/batch', async (req, res) => {
   
   console.log(`[Server] Incoming Batch Process Request: ${envelopes.length} items`);
   
-  // Execute them with limited concurrency to avoid socket hang ups and overwhelming APIs
-  const CONCURRENCY_LIMIT = 5;
+  const { backendDistributor } = await import('./backendDistributor.js');
   const results = [];
-  let currentIndex = 0;
-
-  const worker = async () => {
-      while (currentIndex < envelopes.length) {
-          const index = currentIndex++;
-          const envelope = envelopes[index];
-          
-          const isThinking = envelope.config?.thinkingConfig?.thinkingBudget > 0;
-          envelope.isThinking = isThinking;
-          console.log(`[Server] Processing Batch Item ${index + 1}/${envelopes.length}: ID=${envelope.id}, Type=${envelope.type}`);
-          
-          try {
-              const decision = await executeAiRequest(envelope, agentTools);
-              
-              results.push({ id: envelope.id, decision });
-          } catch (e) {
-              console.error(`[Server] Batch Item ${envelope.id} failed:`, e);
-              results.push({ id: envelope.id, decision: { status: 'FAIL', reason: e.message } });
-          }
+  for (const envelope of envelopes) {
+      const isThinking = envelope.config?.thinkingConfig?.thinkingBudget > 0;
+      envelope.isThinking = isThinking;
+      
+      try {
+          const decision = await backendDistributor.enqueue(envelope);
+          results.push({ id: envelope.id, decision });
+      } catch (e) {
+          results.push({ id: envelope.id, decision: { status: 'FAIL', reason: e.message } });
       }
-  };
-
-  const workers = Array(Math.min(CONCURRENCY_LIMIT, envelopes.length)).fill(null).map(() => worker());
-  await Promise.all(workers);
-  
+  }
   return res.json({ status: 'SUCCESS', results });
 });
 
 // --- LOCAL VECTOR STORE (Phase 2: JSON Persistence) ---
 import * as db from './db.js';
-
-// Helper to generate embeddings via executeAiRequest
-async function generateEmbedding(text, taskType = 'RETRIEVAL_DOCUMENT') {
-  const envelope = {
-    id: `embed_${Date.now()}`,
-    type: 'EMBEDDING',
-    payload: { highFidelity: text },
-    config: { taskType }
-  };
-  const response = await executeAiRequest(envelope);
-  if (response.status !== 'SUCCESS') {
-    throw new Error(`Embedding failed: ${response.reason}`);
-  }
-  return response.result;
-}
-
-// Inject the embedding function into db.js to avoid circular dependencies
-db.setEmbeddingFunction(generateEmbedding);
 
 class LocalVectorStore {
   constructor() {
@@ -1885,8 +2695,8 @@ app.get('/api/auth/microsoft/url', (req, res) => {
     const clientId = process.env.MICROSOFT_CLIENT_ID?.trim();
     if (!clientId) return res.status(500).json({ error: "Missing MICROSOFT_CLIENT_ID in environment variables." });
 
-    // Scopes for SetupService and OneNote: Mail.ReadWrite, Mail.Send, Calendars.ReadWrite, MailboxSettings.ReadWrite, Notes.Create, Notes.Read, offline_access, User.Read, Tasks.ReadWrite
-    const scopes = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Notes.Create https://graph.microsoft.com/Notes.Read https://graph.microsoft.com/User.Read https://graph.microsoft.com/Tasks.ReadWrite offline_access";
+    // Scopes for SetupService and OneNote: Mail.ReadWrite, Mail.Send, Calendars.ReadWrite, MailboxSettings.ReadWrite, Notes.Create, Notes.Read, offline_access, User.Read, Tasks.ReadWrite, Contacts.ReadWrite
+    const scopes = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Notes.Create https://graph.microsoft.com/Notes.Read https://graph.microsoft.com/User.Read https://graph.microsoft.com/Tasks.ReadWrite https://graph.microsoft.com/Contacts.ReadWrite offline_access";
     const url = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${clientId}&response_type=code&redirect_uri=${encodeURIComponent(redirectUri)}&response_mode=query&scope=${encodeURIComponent(scopes)}&state=${encodeURIComponent(redirectUri)}`;
     res.json({ url });
 });
@@ -1896,7 +2706,7 @@ app.get('/api/auth/microsoft/login', (req, res) => {
     const clientId = process.env.MICROSOFT_CLIENT_ID?.trim();
     if (!clientId) return res.status(500).send("Missing MICROSOFT_CLIENT_ID in environment variables.");
 
-    const scopes = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Notes.Create https://graph.microsoft.com/Notes.Read https://graph.microsoft.com/User.Read https://graph.microsoft.com/Tasks.ReadWrite offline_access";
+    const scopes = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Notes.Create https://graph.microsoft.com/Notes.Read https://graph.microsoft.com/User.Read https://graph.microsoft.com/Tasks.ReadWrite https://graph.microsoft.com/Contacts.ReadWrite offline_access";
     const url = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${clientId}&response_type=code&redirect_uri=${encodeURIComponent(redirectUri)}&response_mode=query&scope=${encodeURIComponent(scopes)}&state=${encodeURIComponent(redirectUri)}`;
     
     console.log(`[Server] Redirecting to Microsoft Auth URL: ${url}`);
@@ -1910,7 +2720,7 @@ app.get('/api/auth/microsoft/callback', async (req, res) => {
     const clientSecret = process.env.MICROSOFT_CLIENT_SECRET?.trim();
 
     try {
-        const scopes = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Notes.Create https://graph.microsoft.com/Notes.Read https://graph.microsoft.com/User.Read https://graph.microsoft.com/Tasks.ReadWrite offline_access";
+        const scopes = "https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/MailboxSettings.ReadWrite https://graph.microsoft.com/Notes.Create https://graph.microsoft.com/Notes.Read https://graph.microsoft.com/User.Read https://graph.microsoft.com/Tasks.ReadWrite https://graph.microsoft.com/Contacts.ReadWrite offline_access";
         const tokenResp = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -2615,7 +3425,7 @@ app.get('/api/ingest/scan-git', async (req, res) => {
   try {
     const existingIds = db.getAllVectors().map(v => v.id);
     const existingIdsSet = new Set(existingIds);
-    const categories = ['github', 'vso', 'stackexchange', 'resume_rag', 'vector_chunk'];
+    const categories = ['github', 'vso', 'stackexchange', 'resume_rag', 'library', 'native_drill', 'vector_chunk'];
     
     let totalStored = 0;
     let totalMissing = 0;
@@ -2624,14 +3434,18 @@ app.get('/api/ingest/scan-git', async (req, res) => {
     categories.forEach(cat => {
       const branchName = `lineage/${cat}`;
       try {
-        // We use limit 100000 just to do a dry-run count quickly
-        const pending = gitStorageService.getUnprocessedComponents(branchName, existingIdsSet, 100000);
-        const stored = gitStorageService.listComponents(branchName);
-        totalStored += stored.length;
-        totalMissing += pending.length;
+        const fileNames = gitStorageService.getBranchFileNames(branchName);
+        const storedCount = fileNames.length;
+        let pendingCount = 0;
+        fileNames.forEach(f => {
+          const id = f.replace('.json', '');
+          if (!existingIdsSet.has(id)) pendingCount++;
+        });
+        totalStored += storedCount;
+        totalMissing += pendingCount;
         details[cat] = {
-           safelyBackedUpToNexus: stored.length,
-           pendingVectorization: pending.length
+           safelyBackedUpToNexus: storedCount,
+           pendingVectorization: pendingCount
         };
       } catch (e) {
          // Branch might not exist, ignore
@@ -2646,6 +3460,147 @@ app.get('/api/ingest/scan-git', async (req, res) => {
         details
     });
   } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Multi-Silo Telemetry Metrics Endpoint (docs/knowledge/hardenKnowledge.md Strategy C)
+app.get('/api/rag/silo-metrics', async (req, res) => {
+  try {
+    const allVectors = db.getAllVectors() || [];
+    const existingIdsSet = new Set(allVectors.map(v => v.id));
+
+    // Helper: Categorize vectors into 5 Taxonomy Silos
+    const classifySilo = (vec) => {
+      const meta = vec.metadata || {};
+      const st = (meta.sourceType || meta.originalSourceType || '').toUpperCase();
+      const s = (meta.source || '').toLowerCase();
+      const id = (vec.id || '').toLowerCase();
+
+      if (st === 'DOCUMENT' || s.includes('resume_rag') || s === 'document' || id.startsWith('doc_') || id.startsWith('file_') || id.startsWith('url_')) {
+        return 'DOCUMENT';
+      }
+      if (st === 'REPOSITORY' || s.includes('github') || s.includes('vso') || s === 'code' || id.startsWith('gh_') || id.startsWith('vso_') || id.startsWith('repo_')) {
+        return 'REPOSITORY';
+      }
+      if (st === 'STACK_EXCHANGE' || s.includes('stackexchange') || id.startsWith('se_')) {
+        return 'STACK_EXCHANGE';
+      }
+      if (st === 'EXTERNAL_INSPIRATION' || st === 'LIBRARY' || s.includes('library') || s.includes('inspiration') || id.startsWith('text_') || id.startsWith('lib_')) {
+        return 'LIBRARY';
+      }
+      if (st === 'NATIVE_DRILL' || s.includes('drill') || s === 'native_drill' || s === 'vector_chunk' || id.startsWith('drill_')) {
+        return 'NATIVE_DRILL';
+      }
+      return 'DOCUMENT'; // Default fallback
+    };
+
+    // Initialize Silo Matrix
+    const siloConfigs = [
+      { key: 'DOCUMENT', name: 'Document / eRAG', primaryBranch: 'resume_rag', branches: ['lineage/resume_rag'], defaultSourceType: 'DOCUMENT' },
+      { key: 'REPOSITORY', name: 'Repository / Code', primaryBranch: 'github', secondaryBranch: 'vso', branches: ['lineage/github', 'lineage/vso'], defaultSourceType: 'REPOSITORY' },
+      { key: 'STACK_EXCHANGE', name: 'StackExchange / Applied', primaryBranch: 'stackexchange', branches: ['lineage/stackexchange'], defaultSourceType: 'STACK_EXCHANGE' },
+      { key: 'LIBRARY', name: 'Library / Inspiration', primaryBranch: 'library', branches: ['lineage/library'], defaultSourceType: 'EXTERNAL_INSPIRATION' },
+      { key: 'NATIVE_DRILL', name: 'Native Drills / Loop', primaryBranch: 'native_drill', branches: ['lineage/native_drill', 'lineage/vector_chunk'], defaultSourceType: 'NATIVE_DRILL' }
+    ];
+
+    const silos = {};
+    let totalIndexedVectors = 0;
+    let totalVectorized = 0;
+    let totalUnvectorized = 0;
+    let totalGitBackups = 0;
+    let totalParityGap = 0;
+
+    for (const config of siloConfigs) {
+      // 1. Vector DB metrics for this silo
+      const siloVectors = allVectors.filter(v => classifySilo(v) === config.key);
+      const indexedCount = siloVectors.length;
+      let vectorizedCount = 0;
+      let unvectorizedCount = 0;
+      let sampleDimensions = 0;
+
+      for (const vec of siloVectors) {
+        if (Array.isArray(vec.embedding) && vec.embedding.length > 0 && vec.embedding.some(x => x !== 0)) {
+          vectorizedCount++;
+          if (!sampleDimensions) sampleDimensions = vec.embedding.length;
+        } else {
+          unvectorizedCount++;
+        }
+      }
+
+      // 2. Git Lineage metrics across configured branches
+      let gitChunkCount = 0;
+      let missingInDbCount = 0;
+      const missingIds = [];
+      let latestCommit = null;
+
+      for (const branch of config.branches) {
+        const fileNames = gitStorageService.getBranchFileNames(branch);
+        gitChunkCount += fileNames.length;
+        
+        for (const fname of fileNames) {
+          const chunkId = fname.replace('.json', '');
+          if (!existingIdsSet.has(chunkId)) {
+            missingInDbCount++;
+            if (missingIds.length < 20) missingIds.push(chunkId);
+          }
+        }
+
+        if (!latestCommit) {
+          const commit = gitStorageService.getBranchLastCommit(branch);
+          if (commit) latestCommit = commit;
+        }
+      }
+
+      // 3. Silo Status determination
+      let status = 'IN_SYNC';
+      if (missingInDbCount > 0) {
+        status = 'DESYNCHRONIZED';
+      } else if (gitChunkCount === 0 && indexedCount > 0) {
+        status = 'UNBACKED';
+      } else if (gitChunkCount === 0 && indexedCount === 0) {
+        status = 'EMPTY';
+      }
+
+      silos[config.key] = {
+        key: config.key,
+        name: config.name,
+        sourceType: config.defaultSourceType,
+        primaryBranch: config.primaryBranch,
+        branches: config.branches,
+        indexedVectors: indexedCount,
+        vectorized: vectorizedCount,
+        unvectorized: unvectorizedCount,
+        dimensions: sampleDimensions || 768,
+        gitBackups: gitChunkCount,
+        missingInDb: missingInDbCount,
+        missingSampleIds: missingIds,
+        status,
+        lastCommit: latestCommit || { hash: 'none', date: 'n/a', message: 'No commits' }
+      };
+
+      totalIndexedVectors += indexedCount;
+      totalVectorized += vectorizedCount;
+      totalUnvectorized += unvectorizedCount;
+      totalGitBackups += gitChunkCount;
+      totalParityGap += missingInDbCount;
+    }
+
+    res.json({
+      status: 'SUCCESS',
+      timestamp: new Date().toISOString(),
+      global: {
+        totalIndexedVectors,
+        totalVectorized,
+        totalUnvectorized,
+        totalGitBackups,
+        totalParityGap,
+        globalHealth: totalParityGap > 0 ? 'RECONCILIATION_NEEDED' : 'IN_SYNC'
+      },
+      silos
+    });
+  } catch (e) {
+    console.error('[Telemetry] Failed to compute silo metrics:', e);
     res.status(500).json({ error: e.message });
   }
 });
@@ -2687,6 +3642,8 @@ app.post('/api/ingest/file', upload.single('file'), async (req, res) => {
   
   const { originalname, buffer, mimetype } = req.file;
   const ext = path.extname(originalname).toLowerCase();
+  const lineage = req.body.lineage || 'resume_rag';
+  const originalSourceType = req.body.sourceType || '';
   
   try {
     const fileHash = crypto.createHash('md5').update(buffer).digest('hex');
@@ -2712,7 +3669,7 @@ app.post('/api/ingest/file', upload.single('file'), async (req, res) => {
 
     if (imageExtensions.includes(ext)) {
       const imageFilename = `upload_${Date.now()}_${originalname.replace(/[\/\\]/g, '_')}`;
-      gitStorageService.storeBinary('resume_rag', imageFilename, buffer);
+      gitStorageService.storeBinary(lineage, imageFilename, buffer);
       
       // Use Gemini Vision to extract text/skills from the image
       try {
@@ -2728,7 +3685,7 @@ app.post('/api/ingest/file', upload.single('file'), async (req, res) => {
           },
           config: { temperature: 0.1 }
         };
-        const visionResult = await executeAiRequest(visionEnvelope);
+        const visionResult = await backendDistributor.enqueue(visionEnvelope);
         if (visionResult.status === 'SUCCESS') {
           textContent = visionResult.result.text;
         } else {
@@ -2779,7 +3736,8 @@ app.post('/api/ingest/file', upload.single('file'), async (req, res) => {
     const chunksToReturn = chunks.map((chunkText, index) => {
       const id = `file_${Date.now()}_${index}_${Math.random().toString(36).substring(7)}`;
       const metadata = {
-        source: 'resume_rag',
+        source: lineage,
+        originalSourceType,
         filename: originalname,
         type: ext,
         contentHash,
@@ -2795,7 +3753,7 @@ app.post('/api/ingest/file', upload.single('file'), async (req, res) => {
 
     // Still store in Git for backup/history (BATCH to avoid hanging)
     if (gitComponents.length > 0) {
-        gitStorageService.storeComponentsBatch('resume_rag', gitComponents, `data: Batch add ${originalname} chunks`);
+        gitStorageService.storeComponentsBatch(lineage, gitComponents, `data: Batch add ${originalname} chunks`);
     }
 
     // Save to Cache
@@ -2816,7 +3774,7 @@ app.post('/api/ingest/file', upload.single('file'), async (req, res) => {
 
 // 1.5.1 Ingest from URL (OneDrive/SharePoint workaround)
 app.post('/api/ingest/url', async (req, res) => {
-  const { url } = req.body;
+  const { url, lineage = 'resume_rag', sourceType = '' } = req.body;
   if (!url) return res.status(400).json({ error: "No URL provided" });
 
   try {
@@ -2875,7 +3833,7 @@ app.post('/api/ingest/url', async (req, res) => {
 
     if (imageExtensions.includes(ext)) {
       const imageFilename = `url_${Date.now()}_${originalname.replace(/[\/\\]/g, '_')}`;
-      gitStorageService.storeBinary('resume_rag', imageFilename, buffer);
+      gitStorageService.storeBinary(lineage, imageFilename, buffer);
       textContent = `[Image Uploaded from URL: ${imageFilename}]`;
     } else if (ext === '.pdf') {
       const parser = new PDFParse({ data: buffer });
@@ -2916,7 +3874,8 @@ app.post('/api/ingest/url', async (req, res) => {
     const chunksToReturn = chunks.map((chunkText, index) => {
       const id = `url_${Date.now()}_${index}_${Math.random().toString(36).substring(7)}`;
       const metadata = {
-        source: 'resume_rag_url',
+        source: lineage,
+        originalSourceType: sourceType,
         filename: originalname,
         originalUrl: url,
         type: ext,
@@ -2931,12 +3890,48 @@ app.post('/api/ingest/url', async (req, res) => {
     });
 
     if (gitComponents.length > 0) {
-        gitStorageService.storeComponentsBatch('resume_rag', gitComponents, `data: Batch add ${originalname} url chunks`);
+        gitStorageService.storeComponentsBatch(lineage, gitComponents, `data: Batch add ${originalname} url chunks`);
     }
 
     res.json({ status: 'SUCCESS', chunks: chunksToReturn, filename: originalname });
   } catch (e) {
     console.error("URL ingestion error:", e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// 1.5.2 Ingest from Raw Text
+app.post('/api/ingest/text', async (req, res) => {
+  const { text, lineage = 'resume_rag', filename = 'manual_paste.txt', sourceType = '' } = req.body;
+  if (!text) return res.status(400).json({ error: "No text provided" });
+
+  try {
+    const contentHash = crypto.createHash('md5').update(text).digest('hex');
+    const chunks = chunkText(text, 3000);
+    const gitComponents = [];
+    
+    const chunksToReturn = chunks.map((chunkText, index) => {
+      const id = `text_${Date.now()}_${index}_${Math.random().toString(36).substring(7)}`;
+      const metadata = {
+        source: lineage,
+        originalSourceType: sourceType,
+        filename: filename,
+        contentHash,
+        chunkIndex: index,
+        totalChunks: chunks.length
+      };
+      
+      gitComponents.push({ id, data: { text: chunkText, metadata } });
+      return { id, text: chunkText, metadata };
+    });
+
+    if (gitComponents.length > 0) {
+        gitStorageService.storeComponentsBatch(lineage, gitComponents, `data: Batch add ${filename} text chunks`);
+    }
+
+    res.json({ status: 'SUCCESS', chunks: chunksToReturn, filename });
+  } catch (e) {
+    console.error("Text ingestion error:", e);
     res.status(500).json({ error: e.message });
   }
 });
@@ -3080,7 +4075,7 @@ app.post('/api/vso/ingest', async (req, res) => {
                 // Truncate content to ~25,000 characters to prevent 413 Token Limit Reached errors
                 // 25,000 chars is roughly 6,000 tokens, well under the 8,000 token limit.
                 if (content.length > 25000) {
-                  content = content.substring(0, 25000) + '\n\n...[CONTENT TRUNCATED DUE TO SIZE]...';
+                  content = content + '\n\n...[CONTENT TRUNCATED DUE TO SIZE]...';
                 }
 
                 const id = `vso_file_${repo.id}_${file.objectId}`;
@@ -3203,7 +4198,7 @@ app.post('/api/github/ingest', async (req, res) => {
               let content = await contentRes.text();
               
               if (content.length > 25000) {
-                content = content.substring(0, 25000) + '\n\n...[CONTENT TRUNCATED DUE TO SIZE]...';
+                content = content + '\n\n...[CONTENT TRUNCATED DUE TO SIZE]...';
               }
 
               const id = `github_file_${repo.id}_${file.sha}`;
@@ -3237,6 +4232,151 @@ app.post('/api/github/ingest', async (req, res) => {
       res.end();
     }
   }
+});
+
+
+
+app.get('/api/networking/load-context', async (req, res) => {
+    try {
+        const conversationId = req.query.conversationId;
+        const authHeader = req.headers.authorization;
+        if (!authHeader) return res.status(401).json({ error: 'Missing token' });
+        if (!conversationId) return res.status(400).json({ error: 'Missing conversationId' });
+
+        const token = authHeader.split(' ')[1];
+        
+        // Find messages in the conversation with attachments
+        const graphUrl = `https://graph.microsoft.com/v1.0/me/messages?$filter=conversationId eq '${conversationId}'&$expand=attachments&$select=id,itemClass`;
+        const graphRes = await fetch(graphUrl, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+
+        if (!graphRes.ok) throw new Error('Graph request failed: ' + await graphRes.text());
+        const data = await graphRes.json();
+
+        // Look for context.json attachment
+        let contextJson = null;
+        for (const msg of data.value) {
+            if (msg.attachments && msg.attachments.length > 0) {
+                const attach = msg.attachments.find(a => a.name === 'context.json');
+                if (attach && attach.contentBytes) {
+                    contextJson = JSON.parse(Buffer.from(attach.contentBytes, 'base64').toString('utf8'));
+                    break;
+                }
+            }
+        }
+
+        if (!contextJson) {
+            return res.status(404).json({ error: 'No anchored context found in this thread.' });
+        }
+
+        res.json(contextJson);
+    } catch (e) {
+        console.error('Failed to load anchored context', e);
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/networking/context', async (req, res) => {
+    try {
+        const { messageId, msaJobDesc, forensicsJSON, surveyContext } = req.body;
+        const authHeader = req.headers.authorization;
+        if (!authHeader) return res.status(401).json({ error: 'Missing token' });
+        const token = authHeader.split(' ')[1];
+
+        if (!messageId) return res.status(400).json({ error: 'Missing messageId' });
+
+        // 1. Get original message to find its folder
+        const msgRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}?$select=parentFolderId,conversationId`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!msgRes.ok) throw new Error('Failed to fetch original message: ' + await msgRes.text());
+        const msgData = await msgRes.json();
+        const parentFolderId = msgData.parentFolderId;
+
+        // 2. Create a reply draft (associates with conversation)
+        const createRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${messageId}/createReply`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
+        });
+        if (!createRes.ok) throw new Error('Failed to create reply: ' + await createRes.text());
+        const draft = await createRes.json();
+
+        // Prepare combined data for both human and machine
+        const combinedData = {
+            jobDescription: msaJobDesc || '',
+            forensics: forensicsJSON || null,
+            surveyContext: surveyContext || null
+        };
+
+        // 3. Attach the JSON object (Machine format)
+        const attachment = {
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            "name": "context.json",
+            "contentType": "application/json",
+            "contentBytes": Buffer.from(JSON.stringify(combinedData, null, 2)).toString('base64')
+        };
+        const attachRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${draft.id}/attachments`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(attachment)
+        });
+        if (!attachRes.ok) throw new Error('Failed to attach JSON: ' + await attachRes.text());
+
+        // 4. Update the draft body (Human format) and change to IPM.Post
+        let bodyHtml = "<h2>AI Context & Forensics</h2>";
+        
+        if (forensicsJSON) {
+            bodyHtml += "<h3>Forensics Matrix</h3><ul>";
+            // Formatting forensics for human consumption
+            for (const [key, val] of Object.entries(forensicsJSON)) {
+                if (typeof val === 'object' && val !== null) {
+                    bodyHtml += `<li><strong>${key}:</strong><br/>`;
+                    for (const [subKey, subVal] of Object.entries(val)) {
+                        bodyHtml += `&nbsp;&nbsp;<b>${subKey}:</b> ${typeof subVal === 'object' ? JSON.stringify(subVal) : subVal}<br/>`;
+                    }
+                    bodyHtml += `</li>`;
+                } else {
+                    bodyHtml += `<li><strong>${key}:</strong> ${val}</li>`;
+                }
+            }
+            bodyHtml += "</ul><hr/>";
+        }
+
+        if (msaJobDesc) {
+            bodyHtml += `<h3>Job Description / Company Info</h3><p>${msaJobDesc.replace(/\n/g, '<br/>')}</p>`;
+        }
+
+        const patchPayload = {
+            body: { contentType: "HTML", content: bodyHtml },
+            singleValueExtendedProperties: [
+                {
+                    id: "String 0x001A", // ItemClass
+                    value: "IPM.Post.Nexus.Context"
+                }
+            ]
+        };
+
+        const patchRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${draft.id}`, {
+            method: 'PATCH',
+            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(patchPayload)
+        });
+        if (!patchRes.ok) throw new Error('Failed to patch draft: ' + await patchRes.text());
+        
+        // 5. Move the post to the original folder so it's not just a draft
+        const moveRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${draft.id}/move`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ destinationId: parentFolderId })
+        });
+        if (!moveRes.ok) throw new Error('Failed to move draft: ' + await moveRes.text());
+
+        res.json({ success: true, draftId: draft.id });
+    } catch (e) {
+        console.error("Context Post Error:", e);
+        res.status(500).json({ error: e.message });
+    }
 });
 
 // Vite middleware for development
@@ -3280,7 +4420,7 @@ if (isProduction || process.env.VITE_FALLBACK === 'true' || !fs.existsSync(path.
 }
 
 httpServer.listen(port, host, () => {
-  console.log(`Server running on http://internal-host.example.com:${port}`);
+  console.log(`Server running on http://localhost:${port}`);
   console.log(`[Server] Executor Online at http://${host}:${port}`);
   console.log(`[Server] Mode: CLOUD HOSTING`);
   console.log(`[Server] Accounting System: ENABLED`);

@@ -398,13 +398,39 @@ export function getBranchHead(branchName) {
 
 // Get all commits for a branch
 export function getBranchCommits(branchName) {
+    const cleanBranch = branchName.replace(/[^a-zA-Z0-9_\-\/]/g, '');
     try {
-        const output = runGitCmd(`log ${branchName} --format="%H|%aI|%s"`, { captureOutput: true });
+        const output = runGitCmd(`log ${cleanBranch} --format="%H|%aI|%s"`, { captureOutput: true, allowNonZeroExit: true });
         if (!output) return [];
         return output.split('\n').map(line => {
             const [hash, date, message] = line.split('|');
             return { hash, date, message };
         });
+    } catch (e) {
+        return [];
+    }
+}
+
+// Get the latest commit for a branch
+export function getBranchLastCommit(branchName) {
+    const cleanBranch = branchName.replace(/[^a-zA-Z0-9_\-\/]/g, '');
+    try {
+        const output = runGitCmd(`log -1 ${cleanBranch} --format="%H|%aI|%s"`, { captureOutput: true, allowNonZeroExit: true });
+        if (!output) return null;
+        const [hash, date, message] = output.split('|');
+        return { hash: hash?.substring(0, 7) || '', fullHash: hash || '', date: date || '', message: message || '' };
+    } catch (e) {
+        return null;
+    }
+}
+
+// Get list of JSON filenames on a branch quickly without reading contents
+export function getBranchFileNames(branchName) {
+    const cleanBranch = branchName.replace(/[^a-zA-Z0-9_\-\/]/g, '');
+    try {
+        const output = runGitCmd(`ls-tree -r --name-only ${cleanBranch}`, { captureOutput: true, allowNonZeroExit: true });
+        if (!output) return [];
+        return output.split('\n').map(f => f.trim()).filter(f => f && f.endsWith('.json'));
     } catch (e) {
         return [];
     }
@@ -659,6 +685,8 @@ export default {
     getCommitDiff,
     getBranchHead,
     getBranchCommits,
+    getBranchLastCommit,
+    getBranchFileNames,
     listComponents,
     getUnprocessedComponents,
     fetchGitFile

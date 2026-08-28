@@ -111,6 +111,10 @@ export class GraphService {
         return response;
     }
 
+    async updateMessage(messageId: string, payload: any): Promise<any> {
+        return await this.client.api(`/me/messages/${messageId}`).patch(payload);
+    }
+
     async markMessageAsUnread(messageId: string): Promise<void> {
         await this.client.api(`/me/messages/${messageId}`).patch({
             isRead: false

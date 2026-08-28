@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import dotenv from 'dotenv';
 
-dotenv.config();
+dotenv.config({ path: process.env.ENV_PATH });
 
 async function verifySetup() {
     console.log('🚀 Starting Outlook Add-In Local Verification...\n');
@@ -22,10 +22,7 @@ async function verifySetup() {
 
     // 2. Check Environment Variables
     console.log('\n[2/3] Checking Environment Variables...');
-    let envPath = process.env.EXTERNAL_ENV_PATH || process.env.ENV_PATH;
-    if (!envPath) {
-        envPath = path.join(os.homedir(), '.msa-control-plane', '.env');
-    }
+    let envPath = process.env.ENV_PATH;
 
     if (process.env.API_KEY || process.env.GEMINI_API_KEY) {
         console.log('  ✅ API Key found in environment.');

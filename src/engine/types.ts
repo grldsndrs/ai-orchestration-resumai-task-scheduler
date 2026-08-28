@@ -157,7 +157,6 @@ export interface MailItem extends BaseOutlookItem {
   receivedTime: string;
   importance: 'Low' | 'Normal' | 'High';
   isRead: boolean;
-  internetMessageId?: string;
 }
 
 // NEW: Meeting Request Item
@@ -361,7 +360,7 @@ export interface ResurrectionResult {
     verificationPlan?: string[]; // Agent-generated checklist
     autoExecuted?: boolean;
     executionLog?: string[];
-    availableRepositories?: string[]; // NEW: List of repos scanned by GitHub Models
+    availableRepositories?: string[]; // NEW: List of repos scanned by Foundry Models
     availableAnswers?: string[]; // NEW: List of StackExchange answers scanned
 }
 

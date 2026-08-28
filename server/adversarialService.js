@@ -1,4 +1,5 @@
-import { executeAiRequest } from './aiExecutor.js';
+import { backendDistributor } from './backendDistributor.js';
+
 import { VectorQueryService } from './vectorQueryService.js';
 import { JASService } from './jasService.js';
 import { buildAdversarialSystemInstruction, ADVERSARIAL_SCHEMA } from './prompts.js';
@@ -49,7 +50,13 @@ export class AdversarialService {
 
         try {
             console.log(`[AdvService] Calling Unified AI Executor...`);
-            const response = await executeAiRequest(envelope);
+            const response = await backendDistributor.enqueue(envelope);
+            if (response.status === 'EXHAUSTED_DELEGATE' || (response.result && response.result.instruction === 'DELEGATE_TO_CLIENT')) {
+                return {
+                    instruction: 'DELEGATE_TO_CLIENT',
+                    prompt: response.result?.prompt
+                };
+            }
             if (response.status !== 'SUCCESS') {
                 throw new Error(`AI Execution Failed: ${response.reason}`);
             }

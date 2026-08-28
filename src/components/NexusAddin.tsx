@@ -3,7 +3,7 @@ import {
     Mail, Calendar, Edit3, Briefcase, Circle, XCircle, 
     GitBranch, Settings, Database, Brain, Play, CheckSquare, Square, 
     ChevronDown, UploadCloud, FileText, Bot, Zap, ShieldCheck, RefreshCw,
-    Target, Target as GoalIcon, Rocket, Gauge, Activity, AlertCircle, CheckCircle2, ExternalLink, Users, Network, Clock, Paperclip, Loader2, Printer
+    Target, Target as GoalIcon, Rocket, Gauge, Activity, Anchor, AlertCircle, CheckCircle2, ExternalLink, Users, Network, Clock, Paperclip, Loader2, Printer
 } from 'lucide-react';
 import clsx from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -238,7 +238,19 @@ export default function NexusAddin({
                     setAuthError(null);
                 } catch (e: any) {
                     console.warn("Initial auth check failed:", e);
-                    setAuthError(e.code || e.message || 'Auth required');
+                    if (e.code === 13012) {
+                        console.warn("[NexusAddin] Native interception of 13012. Falling back to dialog auth.");
+                        localStorage.setItem('force_dialog_auth', 'true');
+                        try {
+                            const { getAccessToken } = await import('../commands/commands');
+                            await getAccessToken(false);
+                            setAuthError(null);
+                        } catch (err) {
+                            setAuthError('IdentityAPI not supported (13012). Please use fallback login.');
+                        }
+                    } else {
+                        setAuthError(e.code || e.message || 'Auth required');
+                    }
                     setApiCapabilities(prev => ({ ...prev, auth: false }));
                 }
             }
@@ -305,7 +317,8 @@ export default function NexusAddin({
             }
             const category = mode === 'job_search' ? 'MSA: JAS' : mode === 'networking' ? 'MSA: Networking' : 'MSA: Project';
             const res = await fetch(`https://graph.microsoft.com/v1.0/me/messages?$filter=categories/any(a:a eq '${category}')&$select=id,subject,receivedDateTime,from&$top=10`, {
-                headers: { 'Authorization': `Bearer ${token}` }
+                headers: { 'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"' }
             });
             handle401Response(res);
             if (res.ok) {
@@ -339,7 +352,9 @@ export default function NexusAddin({
             const text = await new Promise<string>((resolve, reject) => {
                 item.body.getAsync(office.CoercionType.Text, (result: any) => {
                     if (result.status === office.AsyncResultStatus.Succeeded) {
-                        resolve(result.value);
+                        let val = result.value || '';
+                        if (val.length > 50000) val = val + '...[TRUNCATED]';
+                        resolve(val);
                     } else {
                         reject(result.error);
                     }
@@ -377,6 +392,15 @@ export default function NexusAddin({
                 alert("Auth Token is missing. Please authenticate using the Settings tab.");
             }
 
+            let safeSubject = '';
+            if (typeof item.subject === 'string') {
+                safeSubject = item.subject;
+            } else if (item.subject && typeof (item.subject as any).getAsync === 'function') {
+                safeSubject = await new Promise<string>(resolve => 
+                    (item.subject as any).getAsync((res: any) => resolve(res.value || ''))
+                );
+            }
+
             // Finalize ingestion via backend (Standard Data Request)
             const res = await fetch('/api/ingest/finalize', {
                 method: 'POST',
@@ -385,7 +409,7 @@ export default function NexusAddin({
                     category,
                     analysis: analysisToSave,
                     accessToken: token,
-                    subject: item.subject,
+                    subject: safeSubject,
                     itemId: restId,
                     rawBody: text
                 })
@@ -458,6 +482,7 @@ export default function NexusAddin({
                         method: 'POST',
                         headers: {
                             'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"',
                             'Content-Type': 'application/json'
                         },
                         body: JSON.stringify(marketAttachment)
@@ -481,6 +506,7 @@ export default function NexusAddin({
                         method: 'POST',
                         headers: {
                             'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"',
                             'Content-Type': 'application/json'
                         },
                         body: JSON.stringify(spinAttachment)
@@ -521,8 +547,10 @@ export default function NexusAddin({
                 bodyText = await new Promise<string>((resolve) => {
                     item.body.getAsync(office.CoercionType.Text, (result: any) => {
                         if (result.status === office.AsyncResultStatus.Succeeded) {
-                            setEmailBodyString(result.value);
-                            resolve(result.value);
+                            let val = result.value || '';
+                            if (val.length > 50000) val = val + '...[TRUNCATED]';
+                            setEmailBodyString(val);
+                            resolve(val);
                         } else {
                             resolve('');
                         }
@@ -557,13 +585,22 @@ export default function NexusAddin({
             
             setLineageAttachments(attachmentsList);
 
+            let safeSubject = '';
+            if (typeof item.subject === 'string') {
+                safeSubject = item.subject;
+            } else if (item.subject && typeof (item.subject as any).getAsync === 'function') {
+                safeSubject = await new Promise<string>(resolve => 
+                    (item.subject as any).getAsync((res: any) => resolve(res.value || ''))
+                );
+            }
+
             // Push context to backend for Split-Screen Bridge
             fetch('/api/context/sync', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     itemId: restId,
-                    subject: item.subject,
+                    subject: safeSubject,
                     sender: item.from?.emailAddress || item.sender?.emailAddress,
                     body: bodyText,
                     attachments: attachmentsList
@@ -937,6 +974,33 @@ export default function NexusAddin({
     };
 
     const renderContextTab = () => {
+const handleLoadContext = async () => {
+    try {
+        if (!activeItem || !activeItem.conversationId) throw new Error("No active conversation");
+        const token = localStorage.getItem('nexus_microsoft_token') || localStorage.getItem('msa_fallback_token');
+        const res = await fetch(`/api/networking/load-context?conversationId=${activeItem.conversationId}`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!res.ok) {
+            const err = await res.json();
+            throw new Error(err.error || 'Failed');
+        }
+        const data = await res.json();
+        
+        // Populate JobFlowContext (which persists to localStorage)
+        if (data.jobDescription) localStorage.setItem('jas_msaJobDesc', data.jobDescription);
+        if (data.forensics) localStorage.setItem('jas_forensicsJSON', JSON.stringify(data.forensics));
+        if (data.surveyContext) localStorage.setItem('survey_chat_history', JSON.stringify([{ role: 'system', content: data.surveyContext }]));
+        
+        alert("Anchored Context Loaded into Memory!");
+        // Force reload to pick up local storage if necessary, or just let it be picked up by the context if we can.
+        window.location.reload();
+    } catch (e: any) {
+        console.error("Load context error", e);
+        alert("Error loading context: " + e.message);
+    }
+};
+
         const subjectStr = typeof activeItem?.subject === 'string' ? activeItem.subject : '';
         const hasJASTag = activeItem && activeItem.categories && typeof activeItem.categories.getAsync === 'function';
         const hasProjectTag = activeItem && activeItem.categories && typeof activeItem.categories.getAsync === 'function';
@@ -2033,6 +2097,18 @@ export default function NexusAddin({
 
         return (
             <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                {authError && (
+                    <div className="bg-red-900/30 border border-red-500/50 rounded-lg p-3 flex items-start gap-3">
+                        <div className="text-red-400 mt-0.5">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                        </div>
+                        <div>
+                            <h4 className="text-sm font-bold text-red-400">Authentication Required</h4>
+                            <p className="text-xs text-red-300 mt-1">{authError}</p>
+                            <p className="text-[10px] text-red-500 mt-1 uppercase tracking-wider font-bold">Please use Bootstrap below to fallback login.</p>
+                        </div>
+                    </div>
+                )}
                 <div className="bg-slate-800 border border-slate-700 rounded-lg p-4">
                     <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4">System Actions</h4>
                     
@@ -2210,6 +2286,8 @@ export default function NexusAddin({
                         )}
                     </div>
 
+
+
                     {/* Navigation */}
                     <div className="flex border-b border-slate-800 bg-slate-900/50">
                         <button 
@@ -2285,7 +2363,7 @@ export default function NexusAddin({
                             <div className="absolute inset-0">
                                 <ChatPanel 
                                     results={[]} 
-                                    refineryContext={`[EMAIL CONTEXT]\nSubject: ${lineageSubject}\nSender: ${lineageSender || 'Unknown'}\nDate: ${lineageDate ? lineageDate.toLocaleString() : '...'}\nBody Snippet: ${emailBodyString ? emailBodyString : 'None'}\nAttachments: ${lineageAttachments.length > 0 ? lineageAttachments.map(a => a.name).join(', ') : 'None'}\n\n[LINEAGE DATA]\nGoal: ${lineageData.goal}\nTask: ${lineageData.task}\nPriority: ${lineageData.priority}\nSummary: ${lineageData.summary || 'None'}`}
+                                    refineryContext={`[EMAIL CONTEXT]\nSubject: ${lineageSubject}\nSender: ${lineageSender || 'Unknown'}\nDate: ${lineageDate ? lineageDate.toLocaleString() : '...'}\nBody Snippet: ${emailBodyString ? emailBodyString : 'None'}\nAttachments: ${lineageAttachments.length > 0 ? lineageAttachments.map(a => a.name).join(', ') : 'None'}\n\n[LINEAGE DATA]\nGoal: ${lineageData.goal}\nTask: ${lineageData.task}\nPriority: ${lineageData.priority}\nSummary: ${lineageData.summary || 'None'}\n\n[JOB APPLICATION CONTEXT]\nSurvey Q&A: ${localStorage.getItem('survey_chat_history') ? localStorage.getItem('survey_chat_history')! : 'None'}\n\nJob Description: ${localStorage.getItem('jas_msaJobDesc') ? localStorage.getItem('jas_msaJobDesc')! : 'None'}\nForensics: ${localStorage.getItem('jas_forensicsJSON') ? localStorage.getItem('jas_forensicsJSON')! : 'None'}`}
                                     simulationLogs={[]} 
                                     activeView="outlook-addin" 
                                     sdkKnowledge={{ lastUpdated: '', analysis: '', snippet: '' }} 

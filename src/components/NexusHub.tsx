@@ -31,6 +31,8 @@ const NexusHub: React.FC<NexusHubProps> = ({ onNavigate }) => {
     // Memory State
     const [memoryCount, setMemoryCount] = useState(0);
 
+    const [retrofitStatus, setRetrofitStatus] = useState<string | null>(null);
+
     const isVerifyingRef = useRef(false);
     
     useEffect(() => {
@@ -254,7 +256,44 @@ const NexusHub: React.FC<NexusHubProps> = ({ onNavigate }) => {
                         </div>
                     </div>
 
-                    <div className="mt-6 flex justify-end relative z-10">
+                    <div className="mt-6 flex justify-end gap-4 relative z-10 items-center">
+                        {retrofitStatus && <span className="text-xs font-mono text-indigo-300 mr-4">{retrofitStatus}</span>}
+                        <button onClick={async () => {
+                            try {
+                                setRetrofitStatus("Retrofitting...");
+                                const { getAccessToken, handle401Response } = await import('../commands/commands');
+                                let token = await getAccessToken();
+                                let res = await fetch('/api/tasks/retrofit', {
+                                    method: 'POST',
+                                    headers: { 
+                                        'Content-Type': 'application/json',
+                                        'Authorization': `Bearer ${token}`
+                                    }
+                                });
+                                
+                                if (res.status === 401) {
+                                    await handle401Response(res);
+                                    setRetrofitStatus("Token expired. Retrying...");
+                                    token = await getAccessToken();
+                                    res = await fetch('/api/tasks/retrofit', {
+                                        method: 'POST',
+                                        headers: { 
+                                            'Content-Type': 'application/json',
+                                            'Authorization': `Bearer ${token}`
+                                        }
+                                    });
+                                }
+
+                                const data = await res.json();
+                                if (res.ok) setRetrofitStatus(`Complete: ${data.retrofitted} tasks.`);
+                                else setRetrofitStatus(`Error: ${data.error}`);
+                            } catch (e: any) {
+                                setRetrofitStatus(`Failed: ${e.message}`);
+                            }
+                            setTimeout(() => setRetrofitStatus(null), 10000);
+                        }} className="px-4 py-2 bg-indigo-900/30 text-indigo-400 hover:text-indigo-300 text-xs font-bold uppercase rounded border border-indigo-500/50 hover:border-indigo-400 transition-all">
+                            Retrofit Tasks
+                        </button>
                         <button onClick={forceFlush} className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold uppercase rounded border border-slate-700 hover:text-white transition-all">
                             Emergency Flush
                         </button>

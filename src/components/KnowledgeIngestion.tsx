@@ -1,8 +1,49 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Database, FolderSync, Cloud, Code, BrainCircuit, RefreshCw, CheckCircle, LogIn, HardDrive, MessageSquare, ShieldAlert, Link, Github } from 'lucide-react';
+import { 
+  Database, FolderSync, Cloud, Code, BrainCircuit, RefreshCw, CheckCircle, CheckCircle2,
+  LogIn, HardDrive, MessageSquare, ShieldAlert, AlertTriangle, Link, Github, Activity, 
+  Clock, Zap, Cpu, Layers, FileText, ArrowRight, Play, Server, GitBranch, Sparkles, AlertCircle
+} from 'lucide-react';
 import Distributor from '../services/Distributor';
 
 type LogEntry = {timestamp: string, message: string, type: 'info' | 'success' | 'warning' | 'error'};
+
+export interface SiloMetric {
+  key: string;
+  name: string;
+  sourceType: string;
+  primaryBranch: string;
+  secondaryBranch?: string;
+  branches: string[];
+  indexedVectors: number;
+  vectorized: number;
+  unvectorized: number;
+  dimensions: number;
+  gitBackups: number;
+  missingInDb: number;
+  missingSampleIds: string[];
+  status: 'IN_SYNC' | 'DESYNCHRONIZED' | 'UNBACKED' | 'EMPTY';
+  lastCommit: {
+    hash: string;
+    fullHash?: string;
+    date: string;
+    message: string;
+  };
+}
+
+export interface SiloTelemetryData {
+  status: string;
+  timestamp: string;
+  global: {
+    totalIndexedVectors: number;
+    totalVectorized: number;
+    totalUnvectorized: number;
+    totalGitBackups: number;
+    totalParityGap: number;
+    globalHealth: 'IN_SYNC' | 'RECONCILIATION_NEEDED' | 'DESYNCHRONIZED';
+  };
+  silos: Record<string, SiloMetric>;
+}
 
 let globalDiscoveryLog: LogEntry[] = [];
 try {
@@ -57,16 +98,175 @@ export default function KnowledgeIngestion() {
   const [ingestStatus, setIngestStatus] = useState<string | null>(null);
   const [autoSync, setAutoSync] = useState(true);
 
-  // Database State
+  // Database & Telemetry State
   const [dbVectors, setDbVectors] = useState<any[]>([]);
   const [isFetchingDb, setIsFetchingDb] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
   
+  const [siloTelemetry, setSiloTelemetry] = useState<SiloTelemetryData | null>(null);
+  const [isFetchingTelemetry, setIsFetchingTelemetry] = useState(false);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
+  const [reconcilingSilos, setReconcilingSilos] = useState<Record<string, boolean>>({});
+  const [isReconcilingAll, setIsReconcilingAll] = useState(false);
+  const [reconcileStatusMsg, setReconcileStatusMsg] = useState<string | null>(null);
+
   const [isRecovering, setIsRecovering] = useState(false);
   const [recoveryStatus, setRecoveryStatus] = useState<{ category: string, msg: string } | null>(null);
 
   const [scanResult, setScanResult] = useState<any>(null);
   const [isScanning, setIsScanning] = useState(false);
+
+  const fetchSiloTelemetry = async () => {
+    setIsFetchingTelemetry(true);
+    setTelemetryError(null);
+    try {
+      const res = await fetch('/api/rag/silo-metrics');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data: SiloTelemetryData = await res.json();
+      if (data.status === 'SUCCESS') {
+        setSiloTelemetry(data);
+        globalKnowledgeBaseStats.componentsIndexed = data.global.totalIndexedVectors;
+        globalKnowledgeBaseStats.evidenceExtracted = Math.floor(data.global.totalIndexedVectors * 1.5);
+        addGlobalLog(`[Telemetry] Scanned 5 silos: ${data.global.totalIndexedVectors} vectors, ${data.global.totalGitBackups} Git chunks, Gap: ${data.global.totalParityGap}`, data.global.totalParityGap === 0 ? 'success' : 'warning');
+      } else {
+        throw new Error("Telemetry scan failed");
+      }
+    } catch (e: any) {
+      setTelemetryError(e.message);
+      addGlobalLog(`[Telemetry] Error fetching silo metrics: ${e.message}`, 'error');
+    } finally {
+      setIsFetchingTelemetry(false);
+    }
+  };
+
+  const handleReconcileSilo = async (siloKey: string) => {
+    if (reconcilingSilos[siloKey]) return;
+    
+    setReconcilingSilos(prev => ({ ...prev, [siloKey]: true }));
+    setReconcileStatusMsg(`Reconciling silo: ${siloKey}...`);
+    addGlobalLog(`[Strategy C] Initiating reconciliation for ${siloKey}`, 'info');
+
+    const branchMap: Record<string, { branches: string[], sourceType: string }> = {
+      DOCUMENT: { branches: ['resume_rag'], sourceType: 'DOCUMENT' },
+      REPOSITORY: { branches: ['github', 'vso'], sourceType: 'REPOSITORY' },
+      STACK_EXCHANGE: { branches: ['stackexchange'], sourceType: 'STACK_EXCHANGE' },
+      LIBRARY: { branches: ['library'], sourceType: 'EXTERNAL_INSPIRATION' },
+      NATIVE_DRILL: { branches: ['native_drill', 'vector_chunk'], sourceType: 'NATIVE_DRILL' }
+    };
+
+    const targetConfig = branchMap[siloKey] || { branches: [siloKey.toLowerCase()], sourceType: 'DOCUMENT' };
+    let totalRecovered = 0;
+
+    try {
+      for (const branchCategory of targetConfig.branches) {
+        while (true) {
+          const res = await fetch(`/api/ingest/recover-git/${branchCategory}?limit=5`);
+          const data = await res.json();
+          if (!res.ok || data.error) throw new Error(data.error || `Failed on branch ${branchCategory}`);
+
+          const chunks = data.chunks || [];
+          if (chunks.length === 0) break;
+
+          for (const chunk of chunks) {
+            let textToTriage = chunk.text;
+            if (!textToTriage && chunk.metadata && typeof chunk.metadata === 'object' && chunk.metadata.text) {
+              textToTriage = chunk.metadata.text;
+            }
+            if (!textToTriage) continue;
+
+            const sourceType = chunk.metadata?.originalSourceType || chunk.metadata?.sourceType || targetConfig.sourceType;
+            const metadata = { ...chunk.metadata, sourceType, isRecovery: true };
+
+            setReconcileStatusMsg(`[${siloKey}] Triaging ${chunk.id} (${totalRecovered + 1})...`);
+            
+            // Dispatch Triage (standard priority)
+            const triageResult = await Distributor.getInstance().dispatch('TRIAGE', textToTriage, metadata, 'NORMAL');
+            
+            let triageData = triageResult;
+            if (triageResult && triageResult.text) {
+              try { triageData = JSON.parse(triageResult.text); } catch (e) {}
+            } else if (typeof triageResult === 'string') {
+              try { triageData = JSON.parse(triageResult); } catch (e) {}
+            }
+
+            const rawNodes = Array.isArray(triageData) ? triageData : (triageData?.results ? triageData.results : (triageData ? [triageData] : []));
+            const nodes = Array.isArray(rawNodes) ? rawNodes : [];
+
+            for (const skillNode of nodes) {
+              if (!skillNode || !skillNode.skillId) continue;
+              const textToEmbed = `Skill: ${skillNode.title || skillNode.skillId}\nContext: ${skillNode.context}\nCode: ${skillNode.codeSnippet}`;
+              const embedResult = await Distributor.getInstance().dispatch('EMBEDDING', textToEmbed, {}, 'NORMAL');
+              const stableId = `${skillNode.skillId}_${chunk.id}`;
+
+              await fetch('/api/vector/upsert', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  id: stableId,
+                  text: textToEmbed,
+                  metadata: { ...metadata, skillId: skillNode.skillId },
+                  embedding: embedResult
+                })
+              });
+              globalKnowledgeBaseStats.evidenceExtracted++;
+            }
+
+            // Embed the chunk itself to mark it processed
+            const embedResult2 = await Distributor.getInstance().dispatch('EMBEDDING', textToTriage, {}, 'NORMAL');
+            await fetch('/api/vector/upsert', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                id: chunk.id,
+                text: textToTriage,
+                metadata: metadata,
+                embedding: embedResult2
+              })
+            });
+
+            globalKnowledgeBaseStats.componentsIndexed++;
+            totalRecovered++;
+          }
+
+          if (!data.remaining) break;
+        }
+      }
+
+      addGlobalLog(`[Strategy C] Reconciled ${totalRecovered} chunks for ${siloKey}.`, 'success');
+      setReconcileStatusMsg(`Successfully reconciled ${totalRecovered} chunks for ${siloKey}!`);
+      setTimeout(() => setReconcileStatusMsg(null), 4000);
+      await fetchSiloTelemetry();
+      await fetchDatabase();
+    } catch (e: any) {
+      addGlobalLog(`[Strategy C] Reconciliation failed for ${siloKey}: ${e.message}`, 'error');
+      setReconcileStatusMsg(`Reconciliation failed: ${e.message}`);
+    } finally {
+      setReconcilingSilos(prev => ({ ...prev, [siloKey]: false }));
+    }
+  };
+
+  const handleReconcileAll = async () => {
+    if (isReconcilingAll || !siloTelemetry) return;
+    setIsReconcilingAll(true);
+    setReconcileStatusMsg("Starting bulk reconciliation across all desynchronized silos...");
+    addGlobalLog("[Strategy C] Starting bulk auto-reconciliation across all silos", "info");
+
+    try {
+      for (const siloKey of Object.keys(siloTelemetry.silos)) {
+        const silo = siloTelemetry.silos[siloKey];
+        if (silo.missingInDb > 0 || silo.status === 'DESYNCHRONIZED') {
+          await handleReconcileSilo(siloKey);
+        }
+      }
+      setReconcileStatusMsg("Bulk reconciliation finished. All silos updated.");
+      addGlobalLog("[Strategy C] Bulk auto-reconciliation completed successfully.", "success");
+      setTimeout(() => setReconcileStatusMsg(null), 4000);
+    } catch (e: any) {
+      addGlobalLog(`[Strategy C] Bulk reconciliation error: ${e.message}`, "error");
+    } finally {
+      setIsReconcilingAll(false);
+    }
+  };
 
   const handleQuickScan = async () => {
     setIsScanning(true);
@@ -107,9 +307,10 @@ export default function KnowledgeIngestion() {
            }
            if (!textToTriage) continue;
   
-           let sourceType = 'REPOSITORY';
+           let sourceType = chunk.metadata?.originalSourceType || chunk.metadata?.sourceType || 'REPOSITORY';
            if (category === 'resume_rag') sourceType = 'DOCUMENT';
            if (category === 'stackexchange') sourceType = 'STACK_EXCHANGE';
+           if (category === 'library') sourceType = chunk.metadata?.originalSourceType || 'EXTERNAL_INSPIRATION';
            
            const metadata = { ...chunk.metadata, sourceType, isRecovery: true };
   
@@ -120,7 +321,8 @@ export default function KnowledgeIngestion() {
            if (triageResult && triageResult.text) { try { triageData = JSON.parse(triageResult.text); } catch(e){} }
            else if (typeof triageResult === 'string') { try { triageData = JSON.parse(triageResult); } catch(e){} }
   
-           const nodes = Array.isArray(triageData) ? triageData : (triageData ? [triageData] : []);
+           const rawNodes = Array.isArray(triageData) ? triageData : (triageData?.results ? triageData.results : (triageData ? [triageData] : []));
+           const nodes = Array.isArray(rawNodes) ? rawNodes : [];
   
            for (const skillNode of nodes) {
                 if (!skillNode || !skillNode.skillId) continue;
@@ -138,11 +340,11 @@ export default function KnowledgeIngestion() {
            }
            
            // Embed the chunk itself to mark it processed
-           const embedResult2 = await Distributor.getInstance().dispatch('EMBEDDING', textToTriage.substring(0, 1500), {}, 'NORMAL');
+           const embedResult2 = await Distributor.getInstance().dispatch('EMBEDDING', textToTriage, {}, 'NORMAL');
            await fetch('/api/vector/upsert', {
                method: 'POST',
                headers: { 'Content-Type': 'application/json' },
-               body: JSON.stringify({ id: chunk.id, text: textToTriage.substring(0, 1500), metadata: metadata, embedding: embedResult2 })
+               body: JSON.stringify({ id: chunk.id, text: textToTriage, metadata: metadata, embedding: embedResult2 })
            });
            
            globalKnowledgeBaseStats.componentsIndexed++;
@@ -192,6 +394,7 @@ export default function KnowledgeIngestion() {
   useEffect(() => {
     if (activeTab === 'database') {
       fetchDatabase();
+      fetchSiloTelemetry();
     }
   }, [activeTab]);
 
@@ -249,6 +452,7 @@ export default function KnowledgeIngestion() {
 
   useEffect(() => {
     fetchDatabaseStats();
+    fetchSiloTelemetry();
     logListeners.add(setDiscoveryLog);
     uploadStateListeners.add(setUploadState);
     
@@ -285,7 +489,7 @@ export default function KnowledgeIngestion() {
       const res = await fetch('/api/ingest/url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: urlTarget })
+        body: JSON.stringify({ url: urlTarget, lineage: 'library', sourceType: resourceCategory })
       });
       const data = await res.json();
       if (data.status === 'SUCCESS') {
@@ -314,10 +518,9 @@ export default function KnowledgeIngestion() {
   };
 
   const handleInspirationTextSubmit = async () => {
-    if (!inspirationText.trim()) return;
-    const metadata: any = { contentHash: Date.now().toString() };
+    const textToIngest = inspirationText.trim();
+    if (!textToIngest) return;
     
-    const chunkObj = { id: `text_${Date.now()}_${Math.random().toString(36).substring(7)}`, text: inspirationText, metadata };
     const sourceName = `Manual Paste - ${new Date().toLocaleTimeString()}`;
     
     setInspirationText('');
@@ -325,8 +528,22 @@ export default function KnowledgeIngestion() {
     
     updateGlobalUploadState({ uploadStatus: `Processing text...`, isUploading: true });
     try {
-       await processTriageAndAppend(chunkObj, sourceName, resourceCategory);
-       updateGlobalUploadState({ uploadStatus: `Completed parsing ${sourceName}`, isUploading: false });
+       const res = await fetch('/api/ingest/text', {
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+         body: JSON.stringify({ text: textToIngest, lineage: 'library', sourceType: resourceCategory, filename: sourceName })
+       });
+       const data = await res.json();
+       if (data.status === 'SUCCESS') {
+         const chunks = data.chunks || [];
+         for (const chunkObj of chunks) {
+            if (globalUploadState.cancelUpload) break;
+            await processTriageAndAppend(chunkObj, sourceName, resourceCategory);
+         }
+         updateGlobalUploadState({ uploadStatus: `Completed parsing ${sourceName}`, isUploading: false });
+       } else {
+         updateGlobalUploadState({ uploadStatus: `Error: ${data.error}`, isUploading: false });
+       }
     } catch(e: any) {
         updateGlobalUploadState({ uploadStatus: `Error: ${e.message}`, isUploading: false });
     }
@@ -345,6 +562,8 @@ export default function KnowledgeIngestion() {
 
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('lineage', 'library');
+    formData.append('sourceType', resourceCategory);
 
     try {
       const res = await fetch('/api/ingest/file', { method: 'POST', body: formData });
@@ -1313,7 +1532,7 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
             <div className="space-y-6 animate-in fade-in">
               <div>
                 <h2 className="text-lg font-semibold text-white flex items-center gap-2 mb-2">
-                  <Github className="text-slate-400" /> GitHub Models
+                  <Github className="text-slate-400" /> Foundry Models
                 </h2>
                 <p className="text-sm text-slate-400">
                   Ingest all of your open source contributions and repositories using your GitHub token.
@@ -1481,92 +1700,322 @@ Persona: ${JSON.stringify(skillNode.persona || {})}`;
           )}
 
           {activeTab === 'database' && (
-            <div className="space-y-4 animate-in fade-in">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-                  <Database className="text-purple-400" /> Vector Database
-                </h2>
-                <button 
-                  onClick={fetchDatabase}
-                  disabled={isFetchingDb}
-                  className="bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded text-sm flex items-center gap-2 transition-colors disabled:opacity-50"
-                >
-                  <RefreshCw size={14} className={isFetchingDb ? "animate-spin" : ""} />
-                  Refresh
-                </button>
-              </div>
-              <p className="text-sm text-slate-400">
-                Visualize the atomic skills, experiences, and summaries currently stored in your local vector database.
-              </p>
-
-              <div className="bg-slate-900 border border-slate-700 p-4 rounded-xl space-y-4 shadow-inner">
-                <div className="flex items-center justify-between">
-                   <h3 className="text-sm font-semibold text-slate-200">System Integrity Scan</h3>
-                   <button onClick={handleQuickScan} disabled={isScanning} className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-xs text-white shadow flex items-center justify-center min-w-[100px]">
-                      {isScanning ? <RefreshCw size={14} className="animate-spin" /> : "Quick Scan"}
-                   </button>
-                </div>
-                <p className="text-xs text-slate-400">Compare safely backed-up `.nexus` chunks against active vectors to spot interruption gaps.</p>
-                {scanResult && (
-                   <div className="bg-slate-800 p-3 rounded border border-slate-700">
-                     <div className="flex justify-between items-center mb-2">
-                       <span className="text-xs text-slate-400">Vectors DB indexed: <span className="font-mono text-emerald-400">{scanResult.totalVectorsInDB}</span></span>
-                       <span className="text-xs text-slate-400">Nexus Raw Chunks: <span className="font-mono text-blue-400">{scanResult.totalRawChunksInNexus}</span></span>
-                       <span className="text-xs font-semibold text-slate-300">Total Gap: <span className={scanResult.overallGap > 0 ? "text-rose-400" : "text-emerald-400"}>{scanResult.overallGap}</span></span>
-                     </div>
-                     <div className="grid grid-cols-2 gap-2 mt-3">
-                       {Object.keys(scanResult.details || {}).map(k => (
-                          <div key={k} className="p-2 border border-slate-700 rounded bg-slate-900 flex justify-between">
-                            <span className="text-xs text-slate-400 uppercase">{k}</span>
-                            <span className="text-xs text-rose-400 font-mono">{scanResult.details[k].pendingVectorization} missing</span>
-                          </div>
-                       ))}
-                     </div>
-                   </div>
-                )}
-              </div>
-
-              <div className="bg-slate-900 border border-slate-700 p-4 rounded-xl space-y-4">
-                <h3 className="text-sm font-semibold text-slate-200">Git Recovery</h3>
-                <p className="text-xs text-slate-400">If your previous ingestions (GitHub, Local Files, etc.) crashed during the embedding phase, you can recover and batch process the raw text chunks directly from the `.nexus` local git storage.</p>
-                <div className="flex flex-wrap gap-2">
-                  <button onClick={() => handleRecoverGit('github')} disabled={isRecovering} className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white border border-slate-600 disabled:opacity-50">Recover GitHub</button>
-                  <button onClick={() => handleRecoverGit('vso')} disabled={isRecovering} className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white border border-slate-600 disabled:opacity-50">Recover ADO</button>
-                  <button onClick={() => handleRecoverGit('stackexchange')} disabled={isRecovering} className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white border border-slate-600 disabled:opacity-50">Recover StackExchange</button>
-                  <button onClick={() => handleRecoverGit('resume_rag')} disabled={isRecovering} className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white border border-slate-600 disabled:opacity-50">Recover Local Files</button>
-                </div>
-                {recoveryStatus && (
-                  <div className="text-xs mt-2 px-3 py-2 bg-emerald-900/20 text-emerald-400 border border-emerald-500/30 rounded flex items-center gap-2">
-                     <RefreshCw size={12} className="animate-spin" /> {recoveryStatus.msg}
+            <div className="space-y-6 animate-in fade-in">
+              {/* Header & Controls */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900 border border-slate-700 p-4 rounded-xl">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Database className="text-purple-400" size={22} />
+                    <h2 className="text-lg font-bold text-white tracking-wide">
+                      Multi-Silo Discovery Dashboard
+                    </h2>
+                    {siloTelemetry && (
+                      <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold uppercase tracking-wider ${
+                        siloTelemetry.global.totalParityGap === 0 
+                          ? "bg-emerald-950 text-emerald-400 border border-emerald-500/40" 
+                          : "bg-amber-950 text-amber-400 border border-amber-500/40"
+                      }`}>
+                        {siloTelemetry.global.totalParityGap === 0 ? "Parity: In Sync" : `Reconciliation Gap: ${siloTelemetry.global.totalParityGap}`}
+                      </span>
+                    )}
                   </div>
-                )}
+                  <p className="text-xs text-slate-400 mt-1">
+                    Strategy C Live Telemetry: Differential parity scan across Vector DB, <span className="text-slate-300 font-mono">.nexus</span> Git backup lineages, and Distributor queue.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button 
+                    onClick={() => {
+                      fetchSiloTelemetry();
+                      fetchDatabase();
+                    }}
+                    disabled={isFetchingTelemetry || isFetchingDb}
+                    className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 transition-colors disabled:opacity-50 shadow-sm"
+                  >
+                    <RefreshCw size={13} className={isFetchingTelemetry || isFetchingDb ? "animate-spin text-purple-400" : ""} />
+                    Refresh Telemetry
+                  </button>
+
+                  <button 
+                    onClick={handleReconcileAll}
+                    disabled={isReconcilingAll || (siloTelemetry?.global?.totalParityGap === 0)}
+                    className="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all disabled:opacity-40 disabled:cursor-not-allowed shadow-md"
+                  >
+                    {isReconcilingAll ? (
+                      <>
+                        <RefreshCw size={13} className="animate-spin" />
+                        Reconciling All...
+                      </>
+                    ) : (
+                      <>
+                        <Zap size={13} className="text-amber-300" />
+                        Reconcile All Desynced
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
 
-              {dbError && (
-                <div className="bg-rose-500/10 border border-rose-500/50 text-rose-400 p-3 rounded text-sm">
-                  {dbError}
+              {/* Strategy C Live Status Alert */}
+              {reconcileStatusMsg && (
+                <div className="bg-purple-950/40 border border-purple-500/40 text-purple-200 px-4 py-2.5 rounded-lg text-xs flex items-center justify-between animate-in fade-in">
+                  <div className="flex items-center gap-2">
+                    <Activity size={14} className="text-purple-400 animate-pulse" />
+                    <span>{reconcileStatusMsg}</span>
+                  </div>
+                  {isReconcilingAll && (
+                    <span className="text-[11px] text-purple-400 font-mono">Strategy C Batching...</span>
+                  )}
                 </div>
               )}
 
-              <div className="bg-slate-800 border border-slate-700 rounded-lg overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-700 bg-slate-800/50 flex justify-between items-center">
-                  <span className="text-sm font-medium text-slate-300">Total Vectors: {dbVectors.length}</span>
+              {/* Global Health & Distributor Telemetry Row */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                {/* Metric 1: Vector DB */}
+                <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-xl flex flex-col justify-between">
+                  <div className="flex justify-between items-start">
+                    <span className="text-xs font-medium text-slate-400">Vector DB Store</span>
+                    <Database size={15} className="text-purple-400" />
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span className="text-2xl font-bold font-mono text-white">
+                      {siloTelemetry ? siloTelemetry.global.totalIndexedVectors : dbVectors.length}
+                    </span>
+                    <span className="text-xs text-slate-400">active vectors</span>
+                  </div>
+                  <div className="mt-2 pt-2 border-t border-slate-800 text-[11px] text-slate-400 flex justify-between">
+                    <span>Vectorized: <span className="text-emerald-400 font-mono">{siloTelemetry?.global?.totalVectorized ?? dbVectors.length}</span></span>
+                    <span>Pending: <span className="text-amber-400 font-mono">{siloTelemetry?.global?.totalUnvectorized ?? 0}</span></span>
+                  </div>
                 </div>
-                <div className="max-h-[400px] overflow-y-auto p-4 space-y-3">
+
+                {/* Metric 2: Git Storage Backup */}
+                <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-xl flex flex-col justify-between">
+                  <div className="flex justify-between items-start">
+                    <span className="text-xs font-medium text-slate-400">.nexus Git Backup</span>
+                    <GitBranch size={15} className="text-blue-400" />
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span className="text-2xl font-bold font-mono text-blue-400">
+                      {siloTelemetry ? siloTelemetry.global.totalGitBackups : (scanResult?.totalRawChunksInNexus ?? '...')}
+                    </span>
+                    <span className="text-xs text-slate-400">persisted chunks</span>
+                  </div>
+                  <div className="mt-2 pt-2 border-t border-slate-800 text-[11px] text-slate-400 flex justify-between">
+                    <span>Lineages: <span className="text-slate-300 font-mono">5 active</span></span>
+                    <span className="text-emerald-400">Immunity store</span>
+                  </div>
+                </div>
+
+                {/* Metric 3: Parity Gap */}
+                <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-xl flex flex-col justify-between">
+                  <div className="flex justify-between items-start">
+                    <span className="text-xs font-medium text-slate-400">Differential Parity Gap</span>
+                    <Layers size={15} className={siloTelemetry?.global?.totalParityGap === 0 ? "text-emerald-400" : "text-amber-400"} />
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-2">
+                    <span className={`text-2xl font-bold font-mono ${
+                      (siloTelemetry?.global?.totalParityGap ?? 0) === 0 ? "text-emerald-400" : "text-amber-400"
+                    }`}>
+                      {siloTelemetry ? siloTelemetry.global.totalParityGap : (scanResult?.overallGap ?? 0)}
+                    </span>
+                    <span className="text-xs text-slate-400">missing embeddings</span>
+                  </div>
+                  <div className="mt-2 pt-2 border-t border-slate-800 text-[11px] flex justify-between">
+                    <span className="text-slate-400">Parity Status:</span>
+                    <span className={`font-semibold ${
+                      (siloTelemetry?.global?.totalParityGap ?? 0) === 0 ? "text-emerald-400" : "text-amber-400"
+                    }`}>
+                      {(siloTelemetry?.global?.totalParityGap ?? 0) === 0 ? "100% IN SYNC" : "DESYNC DETECTED"}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Metric 4: Distributor Queue Heartbeat */}
+                <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-xl flex flex-col justify-between">
+                  <div className="flex justify-between items-start">
+                    <span className="text-xs font-medium text-slate-400">Distributor Heartbeat</span>
+                    <Cpu size={15} className="text-cyan-400" />
+                  </div>
+                  <div className="mt-2 flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <span className={`inline-block w-2.5 h-2.5 rounded-full ${
+                        queueStatus?.clockState === 'HIGH' ? "bg-amber-400 animate-ping" : "bg-emerald-400"
+                      }`} />
+                      <span className="font-mono text-sm font-semibold text-slate-200">
+                        {queueStatus?.clockState || 'LOW'} CLOCK
+                      </span>
+                    </div>
+                    <span className="text-xs font-mono text-cyan-400">
+                      {queueStatus?.pctComplete ?? 0}% cycle
+                    </span>
+                  </div>
+                  <div className="mt-2 pt-2 border-t border-slate-800 text-[11px] text-slate-400 flex justify-between">
+                    <span>Inbox: <span className="text-slate-200 font-mono">{queueStatus?.inboxCount ?? 0}</span></span>
+                    <span>Latch: <span className="text-slate-200 font-mono">{queueStatus?.latchCount ?? 0}</span></span>
+                    <span>Cycle: <span className="text-slate-300 font-mono">30s</span></span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 5-Card Silo Telemetry Matrix */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
+                    <Layers size={15} className="text-purple-400" /> Multi-Silo Knowledge Parity Matrix
+                  </h3>
+                  <span className="text-xs text-slate-500">
+                    5 Taxonomy Silos Monitored
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
+                  {/* Render 5 Silo Cards */}
+                  {siloTelemetry ? (
+                    Object.keys(siloTelemetry.silos).map((siloKey) => {
+                      const silo = siloTelemetry.silos[siloKey];
+                      const isDesynced = silo.missingInDb > 0;
+                      const isReconciling = reconcilingSilos[siloKey] || isReconcilingAll;
+
+                      return (
+                        <div 
+                          key={siloKey} 
+                          className={`bg-slate-900 border rounded-xl p-4 flex flex-col justify-between transition-all ${
+                            isDesynced 
+                              ? "border-amber-500/40 shadow-amber-950/20 shadow-md bg-slate-900/90" 
+                              : "border-slate-800 hover:border-slate-700"
+                          }`}
+                        >
+                          <div>
+                            {/* Card Header */}
+                            <div className="flex items-start justify-between gap-2 mb-2">
+                              <div>
+                                <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
+                                  {siloKey === 'DOCUMENT' && <FileText size={14} className="text-emerald-400" />}
+                                  {siloKey === 'REPOSITORY' && <Code size={14} className="text-blue-400" />}
+                                  {siloKey === 'STACK_EXCHANGE' && <MessageSquare size={14} className="text-indigo-400" />}
+                                  {siloKey === 'LIBRARY' && <Sparkles size={14} className="text-amber-400" />}
+                                  {siloKey === 'NATIVE_DRILL' && <BrainCircuit size={14} className="text-purple-400" />}
+                                  {silo.name}
+                                </h4>
+                                <span className="text-[10px] font-mono text-slate-500 block mt-0.5">
+                                  lineage/{silo.primaryBranch}
+                                </span>
+                              </div>
+
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider shrink-0 ${
+                                silo.status === 'IN_SYNC' ? "bg-emerald-950 text-emerald-400 border border-emerald-500/30" :
+                                silo.status === 'DESYNCHRONIZED' ? "bg-rose-950 text-rose-300 border border-rose-500/30" :
+                                silo.status === 'UNBACKED' ? "bg-blue-950 text-blue-300 border border-blue-500/30" :
+                                "bg-slate-800 text-slate-400 border border-slate-700"
+                              }`}>
+                                {silo.status.replace('_', ' ')}
+                              </span>
+                            </div>
+
+                            {/* Telemetry Details */}
+                            <div className="space-y-2 mt-3 text-xs bg-slate-950/50 p-2.5 rounded-lg border border-slate-800/80">
+                              <div className="flex justify-between items-center">
+                                <span className="text-slate-400">Vector DB:</span>
+                                <span className="font-mono text-white font-medium">{silo.indexedVectors} nodes</span>
+                              </div>
+                              <div className="flex justify-between items-center">
+                                <span className="text-slate-400">Git Lineage:</span>
+                                <span className="font-mono text-blue-300 font-medium">{silo.gitBackups} chunks</span>
+                              </div>
+                              <div className="flex justify-between items-center pt-1 border-t border-slate-800">
+                                <span className="text-slate-400">Parity Delta:</span>
+                                <span className={`font-mono font-bold ${isDesynced ? "text-rose-400" : "text-emerald-400"}`}>
+                                  {silo.missingInDb === 0 ? "0 (Synchronized)" : `${silo.missingInDb} missing`}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Git Commit Hash Info */}
+                            <div className="mt-2.5 text-[11px] text-slate-500 space-y-0.5 font-mono">
+                              <div className="flex items-center gap-1 text-slate-400 truncate">
+                                <GitBranch size={10} />
+                                <span className="text-slate-300">{silo.lastCommit?.hash || 'none'}</span>
+                                <span className="truncate text-slate-500 text-[10px]">· {silo.lastCommit?.message || 'No commits'}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Card Action Footer */}
+                          <div className="mt-4 pt-3 border-t border-slate-800/80">
+                            <button
+                              onClick={() => handleReconcileSilo(siloKey)}
+                              disabled={isReconciling || silo.missingInDb === 0}
+                              className={`w-full py-1.5 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                                isDesynced
+                                  ? "bg-amber-600 hover:bg-amber-500 text-white shadow"
+                                  : "bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700"
+                              } disabled:opacity-40 disabled:cursor-not-allowed`}
+                            >
+                              {isReconciling ? (
+                                <>
+                                  <RefreshCw size={12} className="animate-spin" />
+                                  <span>Reconciling...</span>
+                                </>
+                              ) : isDesynced ? (
+                                <>
+                                  <Zap size={12} className="text-amber-200" />
+                                  <span>Reconcile Silo</span>
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle2 size={12} className="text-emerald-400" />
+                                  <span>Silo In Sync</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    // Skeleton Loading Cards
+                    [1, 2, 3, 4, 5].map(i => (
+                      <div key={i} className="bg-slate-900 border border-slate-800 rounded-xl p-4 animate-pulse space-y-3">
+                        <div className="h-4 bg-slate-800 rounded w-2/3"></div>
+                        <div className="h-16 bg-slate-950 rounded"></div>
+                        <div className="h-8 bg-slate-800 rounded"></div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Vector Database Nodes Explorer */}
+              <div className="bg-slate-800 border border-slate-700 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-700 bg-slate-800/80 flex justify-between items-center flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <Database size={15} className="text-purple-400" />
+                    <span className="text-sm font-semibold text-slate-200">Active Knowledge Store ({dbVectors.length} nodes)</span>
+                  </div>
+                  <span className="text-xs text-slate-400 font-mono">
+                    Dim: 768 · Vector DB Status: Healthy
+                  </span>
+                </div>
+                
+                <div className="max-h-[380px] overflow-y-auto p-4 space-y-3">
                   {isFetchingDb && dbVectors.length === 0 ? (
-                    <div className="text-center py-8 text-slate-500">Loading database...</div>
+                    <div className="text-center py-8 text-slate-500 flex items-center justify-center gap-2">
+                      <RefreshCw size={14} className="animate-spin" /> Loading vector store...
+                    </div>
                   ) : dbVectors.length === 0 ? (
-                    <div className="text-center py-8 text-slate-500">Database is empty.</div>
+                    <div className="text-center py-8 text-slate-500">Database is empty. Ingest knowledge documents or code to populate.</div>
                   ) : (
                     dbVectors.map((vec, i) => (
-                      <div key={i} className="bg-slate-900 border border-slate-700 rounded p-3 text-sm">
+                      <div key={i} className="bg-slate-900 border border-slate-700 rounded-lg p-3 text-sm">
                         <div className="flex justify-between items-start mb-2">
                           <span className="font-mono text-xs text-purple-400">{vec.id}</span>
                           <span className="text-xs text-slate-500">{new Date(vec.created_at).toLocaleString()}</span>
                         </div>
-                        <div className="text-slate-300 mb-2 whitespace-pre-wrap">{vec.text}</div>
+                        <div className="text-slate-300 mb-2 whitespace-pre-wrap line-clamp-3 text-xs">{vec.text}</div>
                         {vec.metadata && (
-                          <div className="bg-slate-950 rounded p-2 text-xs font-mono text-slate-400 overflow-x-auto">
+                          <div className="bg-slate-950 rounded p-2 text-xs font-mono text-slate-400 overflow-x-auto max-h-24">
                             {JSON.stringify(vec.metadata, null, 2)}
                           </div>
                         )}

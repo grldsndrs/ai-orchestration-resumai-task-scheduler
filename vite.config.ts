@@ -35,8 +35,8 @@ export default defineConfig(({ mode }) => {
   }
 
   // 3. SSL Configuration
-  const certPath = path.resolve(os.homedir(), '.office-addin-dev-certs/internal-host.example.com.crt');
-  const keyPath = path.resolve(os.homedir(), '.office-addin-dev-certs/internal-host.example.com.key');
+  const certPath = path.resolve(os.homedir(), '.office-addin-dev-certs/localhost.crt');
+  const keyPath = path.resolve(os.homedir(), '.office-addin-dev-certs/localhost.key');
 
   let httpsConfig;
 
@@ -50,35 +50,31 @@ export default defineConfig(({ mode }) => {
     } else {
       console.warn("⚠️ Office Add-in SSL certificates not found in", os.homedir());
       console.warn("⚠️ Run 'npm run certs' to generate them.");
-      httpsConfig = true;
+      httpsConfig = false;
     }
   } catch (e) {
     console.error("SSL Configuration Error:", e);
-    httpsConfig = true;
+    httpsConfig = false;
   }
 
   // SHARED CONFIG
   const isProduction = process.env.NODE_ENV === 'production' || !!process.env.WEBSITE_SITE_NAME;
   
-  // AI Studio Preview Detection (Quota Elephant Exception)
-  // We detect if we are running inside the AI Studio container environment.
-  // The container environment uses specific hostnames or environment variables.
-  // Since we can't reliably check window.location in vite config, we check for the DISABLE_HMR env var
-  // which AI Studio injects, combined with NOT being in production.
-  const isAiStudio = !isProduction && (process.env.DISABLE_HMR === 'true' || (process.env.APP_URL && process.env.APP_URL.includes('.run.app')));
 
-  const sharedPort = isProduction ? (process.env.PORT || 8080) : 3000; 
-  const host = isProduction || isAiStudio ? '0.0.0.0' : 'internal-host.example.com';
+
+
+
+
   
-  // Disable HTTPS in AI Studio preview to allow the proxy to route traffic
-  if (isAiStudio) {
-      console.log("🐘 [Quota Elephant] AI Studio environment detected. Binding to 0.0.0.0 and disabling HTTPS.");
-      httpsConfig = false;
-  }
+
+  const sharedPort = parseInt(process.env.PORT || "3000"); 
+  const host = "0.0.0.0";
+  
+
   
   const commonProxy = {
     '/api': {
-      target: isProduction ? `http://internal-host.example.com:${process.env.PORT || 8080}` : 'http://internal-host.example.com', 
+      target: isProduction ? `http://127.0.0.1:${process.env.PORT || 8080}` : 'http://127.0.0.1:3000', 
       changeOrigin: true,
       secure: false,
     }
@@ -129,7 +125,7 @@ export default defineConfig(({ mode }) => {
         host: host,
         port: sharedPort,
         clientPort: sharedPort,
-        protocol: isAiStudio ? 'ws' : 'wss' 
+        protocol: 'ws' 
       },
       proxy: commonProxy,
       watch: {

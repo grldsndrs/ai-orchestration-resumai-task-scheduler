@@ -159,9 +159,9 @@ const SimulationDashboard: React.FC<SimulationDashboardProps> = ({ graphClient, 
                     onAddLogs([{ timestamp: new Date().toISOString(), action: 'LAZARUS_INIT', status: 'SUCCESS', details: 'Initiating Full Resurrection Sequence...' }]);
                     const d = Distributor.getInstance();
                     
-                    // 1. Route C: GitHub Models (Code Analysis)
+                    // 1. Route C: Foundry Models (Code Analysis)
                     d.dispatch('RESURRECT_PROJECT', 'Analyze legacy codebase for React 19 migration.', {});
-                    onAddLogs([{ timestamp: new Date().toISOString(), action: 'ROUTE_C_DISPATCH', status: 'SUCCESS', details: 'Dispatched to GitHub Models (Route C)' }]);
+                    onAddLogs([{ timestamp: new Date().toISOString(), action: 'ROUTE_C_DISPATCH', status: 'SUCCESS', details: 'Dispatched to Foundry Models (Route C)' }]);
 
                     // 2. Route A: Deep Reasoning (Thinking Mode)
                     // We set a thinking budget to trigger the specific quota logic

@@ -4,8 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
-import { getModelName, getEmbeddingModelName } from './modelRegistry.js';
+import { getModelName, getEmbeddingModelName, getModelMetadata } from './modelRegistry.js';
 import db from './db.js';
 import { GraphUtility } from './graphUtility.js';
 import { 
@@ -25,22 +24,27 @@ const STATE_FILE = isAzure
  */
 
 // === CONFIGURATION (Default Specs & Constraints) ===
-const DEFAULT_CONSTRAINTS = {
-    A: { min: 10, max: 50, start: 10, daily: 50, tpm: 2000000 },     // Gemini 3 Pro (2M Context)
-    B: { min: 5, max: 15, start: 10, daily: 1500, tpm: 1000000 },    // Gemini 2.5 Flash (1M Context)
-    C: { min: 10, max: 50, start: 10, daily: 1500, tpm: 128000 },    // GPT-4o (GitHub Models - 128k Context)
-    D: { min: 15, max: 30, start: 15, daily: 1500, tpm: 128000 },    // Gemini 2.5 Flash-Lite (128k Context)
-    E: { min: 5, max: 15, start: 10, daily: 1500, tpm: 1000000 },    // Gemini Live/Chat
-    M: { min: 50, max: 500, start: 100, daily: 5000, tpm: 999999999 },  // Manual Delegation (Human Bottleneck cap - infinite tokens)
-    THINKING_DAILY_LIMIT: 15, // Hard cap for "Thinking Mode" on Pro
-    THINKING_INTERVAL: 90 * 60 * 1000 // 1.5 Hours in MS (Appointment Spacing)
+
+const QUOTA_CUBES = {
+    CLOUD_REASONING_HIGH: { thinking: true, reasoningEffort: 'high', min: 10, max: 50, start: 10, daily: 1000, tpm: 2000000, isLocal: false, basePotential: 4, modality: 'TEXT' },
+    CLOUD_REASONING_LOW: { thinking: true, reasoningEffort: 'low', min: 10, max: 50, start: 10, daily: 1500, tpm: 2000000, isLocal: false, basePotential: 3, modality: 'TEXT' },
+    CLOUD_STANDARD_HIGH: { thinking: false, reasoningEffort: 'none', min: 20, max: 100, start: 20, daily: 3000, tpm: 4000000, isLocal: false, basePotential: 2, modality: 'TEXT' },
+    CLOUD_STANDARD_LOW: { thinking: false, reasoningEffort: 'none', min: 30, max: 200, start: 30, daily: 5000, tpm: 4000000, isLocal: false, basePotential: 1, modality: 'TEXT' },
+    LOCAL_REASONING_HIGH: { thinking: true, reasoningEffort: 'high', min: 1, max: 5, start: 2, daily: 20, tpm: 32000, isLocal: true, basePotential: 1, modality: 'TEXT' },
+    LOCAL_STANDARD_LOW: { thinking: false, reasoningEffort: 'none', min: 2, max: 10, start: 5, daily: 50, tpm: 64000, isLocal: true, basePotential: 0, modality: 'TEXT' }
 };
+const DEFAULT_CONSTRAINTS = QUOTA_CUBES;
+
 
 // === EXPORTED COMMANDS ===
 export function flushQuotas() {
     console.log(`[Dispatcher] 🚨 MANUAL FLUSH: Resetting all daily quotas, limits, and cooldowns.`);
-    for (const key in STATE.rpd) STATE.rpd[key] = 0;
+    for (const key in STATE.rpd) {
+        STATE.rpd[key] = 0;
+        if (STATE.quotaLog && STATE.quotaLog[key]) STATE.quotaLog[key] = [];
+    }
     STATE.thinkingUsed = 0;
+    STATE.thinkingLog = [];
     STATE.nextThinkingSlot = 0; // Reset appointment slots too
 
     for (const key in STATE.adaptiveLimits) {
@@ -55,12 +59,52 @@ export function flushQuotas() {
 }
 
 export function getQuotas() {
+    shiftWindow(); // Ensure temporal state is updated before returning
     return { 
         constraints: STATE.constraints, 
         rpm: STATE.rpm, 
         rpd: STATE.rpd,
-        adaptiveLimits: STATE.adaptiveLimits 
+        tpm: STATE.tpm,
+        adaptiveLimits: STATE.adaptiveLimits,
+        adaptiveTpmLimits: STATE.adaptiveTpmLimits,
+        adaptiveTimeouts: STATE.adaptiveTimeouts,
+        adaptivePadding: STATE.adaptivePadding,
+        adaptiveDeterminismDirective: STATE.adaptiveDeterminismDirective,
+        cooldownUntil: STATE.cooldownUntil
     };
+}
+
+export function shiftWindow() {
+    const now = Date.now();
+    let changed = false;
+    if (now - STATE.windowStart > 60000) {
+        for (const key in STATE.rpm) {
+            STATE.rpm[key] = 0;
+            if (STATE.tpm) STATE.tpm[key] = 0;
+        }
+        STATE.windowStart = now;
+        changed = true;
+    }
+    if (now - STATE.dayStart > 86400000) {
+        for (const key in STATE.rpd) {
+            STATE.rpd[key] = 0;
+            if (STATE.quotaLog && STATE.quotaLog[key]) STATE.quotaLog[key] = [];
+        }
+        STATE.thinkingUsed = 0;
+        STATE.dayStart = now;
+        changed = true;
+    }
+
+    if (STATE.thinkingLog) {
+        const oldLength = STATE.thinkingLog.length;
+        STATE.thinkingLog = STATE.thinkingLog.filter(t => now - t < 86400000);
+        if (STATE.thinkingLog.length !== oldLength) {
+            STATE.thinkingUsed = STATE.thinkingLog.length;
+            changed = true;
+        }
+    }
+
+    if (changed) saveState();
 }
 
 export function updateQuotas(newConstraints) {
@@ -99,88 +143,162 @@ export function reverseCalculateTopK(estimatedPromptTokens, routeId) {
 }
 
 // === REGISTERS (System State) ===
+
 let STATE = {
     constraints: DEFAULT_CONSTRAINTS,
     windowStart: Date.now(),
     dayStart: Date.now(),
-    
-    /** @type {Record<string, number>} Current RPM Limits (Adaptive) */
-    adaptiveLimits: {
-        A: DEFAULT_CONSTRAINTS.A.start,
-        B: DEFAULT_CONSTRAINTS.B.start,
-        C: DEFAULT_CONSTRAINTS.C.start,
-        D: DEFAULT_CONSTRAINTS.D.start,
-        E: DEFAULT_CONSTRAINTS.E.start,
-        M: DEFAULT_CONSTRAINTS.M.start
-    },
-
-    /** @type {Record<string, number>} Current TPM Limits (Adaptive) */
-    adaptiveTpmLimits: {
-        A: DEFAULT_CONSTRAINTS.A.tpm,
-        B: DEFAULT_CONSTRAINTS.B.tpm,
-        C: DEFAULT_CONSTRAINTS.C.tpm,
-        D: DEFAULT_CONSTRAINTS.D.tpm,
-        E: DEFAULT_CONSTRAINTS.E.tpm,
-        M: DEFAULT_CONSTRAINTS.M.tpm
-    },
-
-    /** @type {Record<string, number>} Current Timeout Multipliers/Values */
-    adaptiveTimeouts: {
-        A: 300000,
-        B: 150000,
-        C: 150000,
-        D: 150000,
-        E: 150000,
-        M: 150000
-    },
-
-    /** @type {Record<string, number>} Current Token Heuristic Padding */
-    adaptivePadding: {
-        A: 0.5,
-        B: 0.5,
-        C: 0.5,
-        D: 0.5,
-        E: 0.5,
-        M: 0.5
-    },
-
-    /** @type {string} Active Model Phase (preview, latest, stable) */
-    activePhase: 'preview',
-
-    /** @type {Record<string, number>} Current RPM Usage */
-    rpm: { A: 0, B: 0, C: 0, D: 0, E: 0, M: 0 },
-    
-    /** @type {Record<string, number>} Current Tokens Per Minute Usage */
-    tpm: { A: 0, B: 0, C: 0, D: 0, E: 0, M: 0 },
-    
-    /** @type {Record<string, number>} Current Daily Usage */
-    rpd: { A: 0, B: 0, C: 0, D: 0, E: 0, M: 0 },
-
-    /** @type {number} Specific counter for Thinking Mode requests (subset of Route A) */
+    adaptiveLimits: {},
+    adaptiveTpmLimits: {},
+    adaptiveTimeouts: {},
+    adaptivePadding: {},
+    rpm: {},
+    rpd: {},
+    tpm: {},
+    cooldownUntil: {},
+    quotaLog: {},
     thinkingUsed: 0,
-    
-    /** @type {number} Timestamp of the next available appointment for Thinking Mode */
+    thinkingLog: [],
     nextThinkingSlot: 0,
-
-    /** @type {number} Timestamp of the last full system audit report */
-    lastAuditReport: 0,
-
-    /** @type {Record<string, number>} Consecutive successes for AIMD algorithm */
-    successStreak: { A: 0, B: 0, C: 0, D: 0, E: 0, M: 0 },
-    
-    /** @type {Record<string, { input: number, output: number, total: number }>} Token Ledger */
-    tokenUsage: {
-        A: { input: 0, output: 0, total: 0 },
-        B: { input: 0, output: 0, total: 0 },
-        C: { input: 0, output: 0, total: 0 },
-        D: { input: 0, output: 0, total: 0 },
-        E: { input: 0, output: 0, total: 0 },
-        M: { input: 0, output: 0, total: 0 }
-    },
-
-    /** @type {Record<string, number>} Timestamp until which the route is locked */
-    cooldownUntil: { A: 0, B: 0, C: 0, D: 0, E: 0, M: 0 }
+    successStreak: {}
 };
+for (const key of Object.keys(DEFAULT_CONSTRAINTS)) {
+    STATE.adaptiveLimits[key] = DEFAULT_CONSTRAINTS[key].start;
+    STATE.adaptiveTpmLimits[key] = DEFAULT_CONSTRAINTS[key].tpm;
+    
+    // AI_DIRECTIVE: DO NOT LOWER THIS TIMEOUT. 
+    // Modern reasoning models (e.g. gemini-3.1-pro) run deep chain-of-thought and can routinely take 450+ seconds.
+    // Lowering this causes massive concurrent payloads to artificially timeout and return blank documents.
+    const REASONING_MODEL_SAFE_TIMEOUT_MS = 600000;
+    STATE.adaptiveTimeouts[key] = REASONING_MODEL_SAFE_TIMEOUT_MS;
+    
+    STATE.adaptivePadding[key] = 0.5;
+    STATE.rpm[key] = 0;
+    STATE.rpd[key] = 0;
+    STATE.tpm[key] = 0;
+    STATE.cooldownUntil[key] = 0;
+    STATE.quotaLog[key] = [];
+    STATE.successStreak[key] = 0;
+}
+
+
+// === LONG-RUNNING AGENT REGISTRY ===
+// Keyed by taskId. Persisted via existing saveState() mechanism.
+let LONG_RUNNING_REGISTRY = loadLongRunningRegistry();
+
+function loadLongRunningRegistry() {
+    try {
+        const regFile = isAzure
+            ? '/home/data/long-running-registry.json'
+            : path.join(__dirname, '..', 'long-running-registry.json');
+        if (fs.existsSync(regFile)) return JSON.parse(fs.readFileSync(regFile, 'utf8'));
+    } catch (e) { console.warn("[Dispatcher] Ignored error reading registry:", e); }
+    return {};
+}
+
+function saveLongRunningRegistry() {
+    try {
+        const regFile = isAzure
+            ? '/home/data/long-running-registry.json'
+            : path.join(__dirname, '..', 'long-running-registry.json');
+        fs.writeFileSync(regFile, JSON.stringify(LONG_RUNNING_REGISTRY, null, 2));
+    } catch (e) {
+        console.error('[Dispatcher] Failed to save long-running registry:', e);
+    }
+}
+
+/**
+ * Register a long-running task. Agent "sleeps" after calling this.
+ * @param {{ taskId: string, postItemId: string, conversationId?: string, persona: string, subject: string, timeoutMs?: number }} opts
+ */
+export function registerLongRunningTask({ taskId, postItemId, conversationId, persona, subject, timeoutMs = 86400000 }) {
+    const now = Date.now();
+    LONG_RUNNING_REGISTRY[taskId] = {
+        taskId,
+        postItemId,
+        conversationId,
+        persona,
+        subject,
+        status: 'SLEEPING',
+        registeredAt: now,
+        timeoutAt: now + timeoutMs,
+        lastCheckpoint: now,
+        wakeCount: 0
+    };
+    saveLongRunningRegistry();
+    console.log(`[Dispatcher] 😴 Long-running task registered: ${taskId} (${subject}) | Timeout: ${new Date(now + timeoutMs).toISOString()}`);
+    return LONG_RUNNING_REGISTRY[taskId];
+}
+
+/**
+ * Find a sleeping task by conversationId.
+ */
+export function findTaskByConversationId(convId) {
+    if (!convId) return null;
+    return Object.values(LONG_RUNNING_REGISTRY).find(t => t.status === 'SLEEPING' && t.conversationId === convId);
+}
+
+/**
+ * Wake a sleeping long-running task (called by webhook handler).
+ * @param {string} taskId
+ * @param {object} webhookPayload
+ */
+export function wakeTask(taskId, webhookPayload = {}) {
+    const task = LONG_RUNNING_REGISTRY[taskId];
+    if (!task) {
+        console.warn(`[Dispatcher] ⚠️ Wake called for unknown taskId: ${taskId}`);
+        return null;
+    }
+    
+    task.status = 'AWAKE';
+    task.lastCheckpoint = Date.now();
+    task.wakeCount++;
+    task.lastWakePayload = webhookPayload;
+    saveLongRunningRegistry();
+    
+    console.log(`[Dispatcher] ⏰ Task awakened: ${taskId} (wake #${task.wakeCount})`);
+    return task;
+}
+
+/**
+ * Sweep for timed-out long-running tasks. Called by the internal clock.
+ * Returns array of timed-out task records for WorkerService to quarantine.
+ */
+export function sweepTimedOutTasks() {
+    const now = Date.now();
+    const timedOut = [];
+    
+    for (const [taskId, task] of Object.entries(LONG_RUNNING_REGISTRY)) {
+        if (task.status === 'SLEEPING' && now > task.timeoutAt) {
+            task.status = 'TIMED_OUT';
+            timedOut.push({ ...task });
+            console.warn(`[Dispatcher] ⏱️ Long-running task TIMED OUT: ${taskId} (${task.subject})`);
+        }
+    }
+    
+    if (timedOut.length) saveLongRunningRegistry();
+    return timedOut;
+}
+
+/**
+ * Mark a long-running task as complete and remove from registry.
+ * @param {string} taskId
+ * @param {'SUCCESS'|'FAILED'} outcome
+ */
+export function finalizeLongRunningTask(taskId, outcome) {
+    const task = LONG_RUNNING_REGISTRY[taskId];
+    if (task) {
+        task.status = outcome;
+        task.finalizedAt = Date.now();
+        saveLongRunningRegistry(); // Persist final state
+        
+        // After a brief window, clean up the registry entry
+        setTimeout(() => {
+            delete LONG_RUNNING_REGISTRY[taskId];
+            saveLongRunningRegistry();
+        }, 300000); // Remove after 5 min
+    }
+}
 
 // --- PERSISTENCE ---
 function saveState() {
@@ -242,11 +360,23 @@ setInterval(() => {
     // 2. Daily Window Reset (RPD)
     if (now - STATE.dayStart > 86400000) {
         console.log(`[Dispatcher] ☀️ DAILY RESET. Previous RPD: ${JSON.stringify(STATE.rpd)} | Thinking: ${STATE.thinkingUsed}`);
-        for (const key in STATE.rpd) STATE.rpd[key] = 0;
-        STATE.thinkingUsed = 0;
+        for (const key in STATE.rpd) {
+            STATE.rpd[key] = 0;
+            if (STATE.quotaLog && STATE.quotaLog[key]) STATE.quotaLog[key] = [];
+        }
         // We do NOT reset nextThinkingSlot here to ensure spacing persists across the midnight boundary
         STATE.dayStart = now;
         changed = true;
+    }
+
+    // 2.5 Continuous Rolling Window for Thinking Mode
+    if (STATE.thinkingLog) {
+        const oldLength = STATE.thinkingLog.length;
+        STATE.thinkingLog = STATE.thinkingLog.filter(t => now - t < 86400000);
+        if (STATE.thinkingLog.length !== oldLength) {
+            STATE.thinkingUsed = STATE.thinkingLog.length;
+            changed = true;
+        }
     }
 
     if (changed) saveState();
@@ -258,9 +388,20 @@ setInterval(() => {
         STATE.lastAuditReport = now;
         saveState();
     }
+
+    // 4. Long-Running Task Timeout Sweep (every minute)
+    if (now - (STATE._lastTimeoutSweep || 0) > 60000) {
+        const timedOut = sweepTimedOutTasks();
+        // Emit event for WorkerService to quarantine these tasks
+        if (timedOut.length && globalThis.onLongRunningTaskTimeout) {
+            for (const task of timedOut) {
+                globalThis.onLongRunningTaskTimeout(task);
+            }
+        }
+        STATE._lastTimeoutSweep = now;
+    }
 }, 1000);
 
-// === INTELLIGENT QUOTA OPTIMIZATION ===
 let isOptimizing = false;
 async function optimizeQuotas(forceAudit = false) {
     if (isOptimizing) return;
@@ -268,333 +409,170 @@ async function optimizeQuotas(forceAudit = false) {
     let selectedOptRoute = null;
     
     try {
-        // Ensure ENV_PATH is respected as the source of truth before checking secrets (Requirement 12)
-        const envPath = process.env.EXTERNAL_ENV_PATH || process.env.ENV_PATH;
+        const { backendDistributor } = await import('./backendDistributor.js');
+        const envPath = process.env.ENV_PATH;
         if (envPath && fs.existsSync(envPath)) {
             dotenv.config({ path: envPath, override: true });
         } else if (!isAzure) {
-            // Fallback for local dev if ENV_PATH is missing
-            const homeEnv = path.join(os.homedir(), '.msa-control-plane', '.env');
+            const homeEnv = process.env.ENV_PATH;
             if (fs.existsSync(homeEnv)) dotenv.config({ path: homeEnv, override: true });
         }
-
-        const rawGemini = process.env.GEMINI_API_KEY ? process.env.GEMINI_API_KEY.trim() : null;
-        const rawApi = process.env.API_KEY ? process.env.API_KEY.trim() : null;
         
-        const apiKey = rawGemini || rawApi;
-
-        if (!apiKey || apiKey.length < 10 || apiKey.includes('MOCK') || apiKey.includes('REPLACE') || apiKey.includes('TODO')) {
-            console.warn(`[Dispatcher] ⚠️ No valid Gemini API key detected (Key starts with ${apiKey ? apiKey.substring(0, 4) : 'none'}). Skipping AI optimization.`);
-            isOptimizing = false;
-            return;
-        }
-
-        const ai = new GoogleGenAI({ apiKey });
         const snapshot = getSnapshot();
-
         const now = Date.now();
-        const isDeepThinkingActive = STATE.lastDeepThoughtAt && (now - STATE.lastDeepThoughtAt < 5 * 60 * 1000); // 5 min cooldown
+        const isDeepThinkingActive = STATE.lastDeepThoughtAt && (now - STATE.lastDeepThoughtAt < 5 * 60 * 1000);
         const jobType = isDeepThinkingActive ? 'QUOTA_SUPERVISOR' : 'QUOTA_ARCHITECT';
-
-        // Get an authorized route using the dispatcher
+        
         const decision = dispatch({ id: `quota-opt-${now}`, type: jobType });
-
-        if (decision.action !== 'ROUTE' || decision.route === 'M') {
-            console.warn(`[Dispatcher] 🛑 AI Quota ${jobType} deferred by its own limits or global exhaustion. Emergency fallback to User/Copilot accepted.`);
+        if (decision.action !== 'ROUTE' || decision.route.includes("LOCAL")) {
+            console.warn(`[Dispatcher] 🛑 AI Quota ${jobType} deferred by its own limits or global exhaustion.`);
             isOptimizing = false;
             return;
         }
-
+        
         const optRoute = decision.route;
         selectedOptRoute = optRoute;
-        const optModel = getModelName(optRoute, 'preview');
-        console.log(`[Dispatcher] 🤖 AI Quota Manager attempting optimization via ${optRoute} (${optModel}). Mode: ${jobType}`);
-
+        console.log(`[Dispatcher] 🤖 AI Quota Manager attempting optimization via ${optRoute}. Mode: ${jobType}`);
+        
         let systemInstruction = "";
         let tools = undefined;
-
+        
         if (jobType === 'QUOTA_ARCHITECT') {
             systemInstruction = SYSTEM_INSTRUCTION_QUOTA_ARCHITECT;
-
-            tools = [{
-                functionDeclarations: [
-                    {
-                        name: 'fileClerkReport',
-                        description: 'File a detailed documentation report for the Nexus Clerk. Call this when significant baseline shifts or phase changes are made.',
-                        parameters: {
-                            type: "object",
-                            properties: {
-                                subject: { type: "string", description: "Short summary of the change" },
-                                content: { type: "string", description: "Detailed Markdown reasoning and metrics" }
-                            },
-                            required: ["subject", "content"]
-                        }
-                    },
-                    {
-                        name: 'FETCH_LIBRARY_CONTEXT',
-                        description: 'Fetch strategy guidance from the Library silo when encountering anomalous 429 thrashing or queue flooding.',
-                        parameters: {
-                            type: "object",
-                            properties: {
-                                technologyStack: { type: "string", description: "The technology stack or system component (e.g., 'QuotaManager', 'Dispatcher')" },
-                                failureMode: { type: "string", description: "The failure mode or symptom (e.g., '429 Thrashing', 'Queue Flooding')" },
-                                keywordQuery: { type: "string", description: "Specific keywords to search for." }
-                            },
-                            required: ["technologyStack", "failureMode", "keywordQuery"]
-                        }
-                    }
-                ]
-            }];
-        } else {
-            // SUPERVISOR MODE: Read Architect's notes locally.
-            const clerkFile = isAzure ? '/home/data/clerk-reports.json' : path.join(__dirname, '..', 'clerk-reports.json');
-            let shiftNotes = "No shift notes available.";
-            if (fs.existsSync(clerkFile)) {
-                try {
-                    const reports = JSON.parse(fs.readFileSync(clerkFile, 'utf8'));
-                    if (reports.length > 0) shiftNotes = reports[0].content;
-                } catch(e) {}
-            }
-            
-            systemInstruction = buildSupervisorSystemInstruction(shiftNotes);
-            // Strip tools for maximum speed and constraint.
-            tools = undefined;
-        }
-
-        const queryContent = `CURRENT STATE:\n${JSON.stringify(snapshot, null, 2)}`;
-        let response = null;
-        let lastOptimizationError = null;
-        
-        // Track usage and success for the Quota Manager itself
-        let responseText = "";
-
-        if (optRoute === 'C') {
-            if (globalThis.isRouteCActive) {
-                console.warn("[Dispatcher] ⚠️ Route C is currently active serving a user request. The 4th Dimensional Architect (GPT) will skip this optimization cycle to protect Azure concurrent quotas.");
-                isOptimizing = false;
-                return;
-            }
-            globalThis.isRouteCActive = true;
-            
-            try {
-                // ==========================================
-                // ROUTE C: GITHUB MODELS (GPT-4o) EXECUTION
-                // ==========================================
-                if (!process.env.GITHUB_TOKEN) {
-                    console.warn("[Dispatcher] ⚠️ GITHUB_TOKEN missing. The 4th Dimensional Architect (GPT) cannot generate shift notes. Administrator must provide GITHUB_TOKEN to enable deep orchestration.");
-                    isOptimizing = false;
-                    return;
-                }
-
-                // 1. Translate Gemini Tools to OpenAI Format
-            let openaiTools = undefined;
-            if (tools && tools[0] && tools[0].functionDeclarations) {
-                openaiTools = tools[0].functionDeclarations.map(fn => ({
+            tools = [
+                {
                     type: "function",
-                    function: {
-                        name: fn.name,
-                        description: fn.description,
-                        parameters: fn.parameters
+                    name: 'fileClerkReport',
+                    description: 'File a detailed documentation report for the Nexus Clerk. Call this when significant baseline shifts or phase changes are made.',
+                    parameters: {
+                        type: "OBJECT",
+                        properties: {
+                            subject: { type: "STRING", description: "Short summary of the change" },
+                            content: { type: "STRING", description: "Detailed Markdown reasoning and metrics" }
+                        },
+                        required: ["subject", "content"]
                     }
-                }));
-            }
-
-            let messages = [
-                { role: 'system', content: systemInstruction },
-                { role: 'user', content: queryContent }
+                },
+                {
+                    type: "function",
+                    name: 'FETCH_LIBRARY_CONTEXT',
+                    description: 'Fetch hard-rules or standard fallback strategies from the documentation Library silo.',
+                    parameters: {
+                        type: "OBJECT",
+                        properties: {
+                            technologyStack: { type: "STRING", description: "The technology stack to filter by." },
+                            failureMode: { type: "STRING", description: "The observed error or failure state." },
+                            keywordQuery: { type: "STRING", description: "Specific terms to search for." }
+                        },
+                        required: ["failureMode"]
+                    }
+                }
             ];
-
-            const fireGpt = async (msgs) => {
-                const res = await fetch('https://models.inference.ai.azure.com/chat/completions', {
-                    signal: AbortSignal.timeout(60000), // Protect against Azure API hangs
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.GITHUB_TOKEN}` },
-                    body: JSON.stringify({ model: 'gpt-4o', messages: msgs, tools: openaiTools, temperature: 0.7 })
-                });
-                if (!res.ok) throw new Error(`Route C API Error: ${res.status}`);
-                return await res.json();
-            };
-
-            const data = await fireGpt(messages);
-            reportOutcome(optRoute, true);
-            recordTokenUsage(optRoute, {
-                promptTokenCount: data.usage.prompt_tokens,
-                candidatesTokenCount: data.usage.completion_tokens,
-                totalTokenCount: data.usage.total_tokens
-            });
-
-            console.log(`[Dispatcher] ✅ Optimization prompt accepted by Route C (gpt-4o).`);
-            const msgObj = data.choices[0].message;
-            responseText = msgObj.content || "";
-
-            if (msgObj.tool_calls && msgObj.tool_calls.length > 0) {
-                messages.push(msgObj); // Append assistant's tool_call response
-                
-                for (const tc of msgObj.tool_calls) {
-                    if (tc.type === 'function') {
-                        const args = JSON.parse(tc.function.arguments || "{}");
-                        let docsText = "Execution failed.";
-                        
-                        // Execute tool logic
-                        if (tc.function.name === 'fileClerkReport') {
-                            const { subject, content } = args;
-                            console.log(`[Dispatcher] 📄 Filing system documentation to Nexus Clerk: ${subject}`);
-                            try {
-                                const clerkFile = isAzure ? '/home/data/clerk-reports.json' : path.join(__dirname, '..', 'clerk-reports.json');
-                                let reports = [];
-                                if (fs.existsSync(clerkFile)) {
-                                    try { reports = JSON.parse(fs.readFileSync(clerkFile, 'utf8')); } catch(e){}
-                                }
-                                reports.unshift({ timestamp: new Date().toISOString(), subject, content });
-                                if (reports.length > 50) reports = reports.slice(0, 50);
-                                fs.writeFileSync(clerkFile, JSON.stringify(reports, null, 2));
-                                docsText = JSON.stringify({ status: "SUCCESS", method: "LocalDisk" });
-                            } catch (e) {
-                                console.error('[Dispatcher] Error filing report to disk:', e);
-                                docsText = JSON.stringify({ status: "ERROR", message: e.message });
-                            }
-                        } else if (tc.function.name === 'FETCH_LIBRARY_CONTEXT') {
-                            const { technologyStack, failureMode, keywordQuery } = args;
-                            const queryStr = `${technologyStack || ''} ${failureMode || ''} ${keywordQuery || ''}`.trim();
-                            console.log(`[Dispatcher] 📚 Fetching Library recipes via ASK protocol for: ${queryStr}`);
-                            try {
-                                const embedResponse = await ai.models.embedContent({
-                                    model: getEmbeddingModelName(),
-                                    contents: queryStr || "429 thrashing fallback strategies"
-                                });
-                                
-                                if (embedResponse && embedResponse.embeddings && embedResponse.embeddings[0]) {
-                                    const filterProps = { 'metadata.sourceType': 'INTERNAL_LIBRARY' };
-                                    const results = await db.queryVectors(embedResponse.embeddings[0].values, 5, filterProps);
-                                    if (results && results.length > 0) {
-                                        let contextStr = results.map(r => `Score: ${r.score}\nContent: ${r.text}`).join('\n\n---\n\n');
-                                        docsText = JSON.stringify({ status: "SUCCESS", results: contextStr });
-                                    } else {
-                                        docsText = JSON.stringify({ status: "SUCCESS", message: "No relevant strategies found in the Library silo. Proceed with current knowledge." });
-                                    }
-                                } else {
-                                     docsText = JSON.stringify({ status: "ERROR", message: "Failed to generate query embedding" });
-                                }
-                            } catch (e) {
-                                console.error('[Dispatcher] Error fetching library context:', e);
-                                docsText = JSON.stringify({ status: "ERROR", message: e.message });
-                            }
-                        }
-
-                        // Append tool result
-                        messages.push({
-                            role: 'tool',
-                            tool_call_id: tc.id,
-                            content: docsText
-                        });
-                    }
-                }
-
-                // 2nd Pass to resolve tool results
-                console.log(`[Dispatcher] 🕒 Azure Free-Tier Buffer: Pausing 2000ms prior to tool-return execution...`);
-                await new Promise(r => setTimeout(r, 2000));
-                
-                const followUpData = await fireGpt(messages);
-                recordTokenUsage(optRoute, {
-                    promptTokenCount: followUpData.usage.prompt_tokens,
-                    candidatesTokenCount: followUpData.usage.completion_tokens,
-                    totalTokenCount: followUpData.usage.total_tokens
-                });
-                responseText = followUpData.choices[0].message.content || "";
-            }
-
-            } finally {
-                globalThis.isRouteCActive = false;
-            }
-
         } else {
-            // ==========================================
-            // GOOGLE GEMINI EXECUTION (Route A, B, D, E)
-            // ==========================================
-            const response = await ai.models.generateContent({
-                model: optModel,
-                contents: queryContent,
-                config: { systemInstruction: systemInstruction, tools: tools, temperature: 0.7 }
-            });
+            systemInstruction = buildSupervisorSystemInstruction(snapshot.shiftNotes || "No active shift notes.");
+        }
+        
+        const queryContent = `Global State Snapshot:\n\n${JSON.stringify(snapshot, null, 2)}`;
+        let history = [{ role: 'user', parts: [{ text: queryContent }] }];
+        
+        const envelope = {
+            id: `quota-opt-${now}`,
+            type: jobType,
+            metadata: { stateful: true },
+            payload: { contents: history },
+            config: {
+                systemInstruction,
+                lastRouteHit: optRoute,
+                tools: tools
+            }
+        };
+        
+        let responseObj = await backendDistributor.enqueue(envelope);
+        if (responseObj.status !== 'SUCCESS') throw new Error('Quota optimization AI request failed: ' + responseObj.reason);
+        let result = responseObj.result || {};
+        let responseText = result.text || "";
+        
+        if (result.functionCalls && result.functionCalls.length > 0) {
+            let modelParts = [];
+            if (result.thoughts) {
+                result.thoughts.forEach(t => modelParts.push({ thought: t }));
+            }
+            result.functionCalls.forEach(fc => modelParts.push({ functionCall: fc }));
+            history.push({ role: 'model', parts: modelParts });
+            const results = [];
             
-            reportOutcome(optRoute, true);
-            if (response.usageMetadata) recordTokenUsage(optRoute, response.usageMetadata);
-            else if (response.response && response.response.usageMetadata) recordTokenUsage(optRoute, response.response.usageMetadata);
-            
-            console.log(`[Dispatcher] ✅ Optimization prompt accepted by Route ${optRoute} (${optModel}).`);
-
-            if (response.functionCalls && response.functionCalls.length > 0) {
-                const history = [{ role: 'user', parts: [{ text: queryContent }] }];
-                history.push(response.candidates[0].content);
-                
-                const results = [];
-                for (const call of response.functionCalls) {
-                    if (call.name === 'fileClerkReport') {
-                        const { subject, content } = call.args;
-                        console.log(`[Dispatcher] 📄 Filing system documentation to Nexus Clerk: ${subject}`);
-                        try {
-                            const clerkFile = isAzure ? '/home/data/clerk-reports.json' : path.join(__dirname, '..', 'clerk-reports.json');
-                            let reports = [];
-                            if (fs.existsSync(clerkFile)) {
-                                try { reports = JSON.parse(fs.readFileSync(clerkFile, 'utf8')); } catch(e){}
-                            }
-                            reports.unshift({ timestamp: new Date().toISOString(), subject, content });
-                            if (reports.length > 50) reports = reports.slice(0, 50);
-                            fs.writeFileSync(clerkFile, JSON.stringify(reports, null, 2));
-                            results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "SUCCESS", method: "LocalDisk" } } });
-                        } catch (e) {
-                            console.error('[Dispatcher] Error filing report to disk:', e);
-                            results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "ERROR", message: e.message } } });
+            for (const call of result.functionCalls) {
+                const callId = call.id || call.call_id || (call.name ? `call_${call.name}` : `call_${Date.now()}`);
+                if (call.name === 'fileClerkReport') {
+                    const { subject, content } = call.args || call.arguments || {};
+                    console.log(`[Dispatcher] 📄 Filing system documentation to Nexus Clerk: ${subject}`);
+                    try {
+                        const clerkFile = isAzure ? '/home/data/clerk-reports.json' : path.join(__dirname, '..', 'clerk-reports.json');
+                        let reports = [];
+                        if (fs.existsSync(clerkFile)) {
+                            try { reports = JSON.parse(fs.readFileSync(clerkFile, 'utf8')); } catch(e){}
                         }
-                    } else if (call.name === 'FETCH_LIBRARY_CONTEXT') {
-                        const { technologyStack, failureMode, keywordQuery } = call.args;
-                        const queryStr = `${technologyStack || ''} ${failureMode || ''} ${keywordQuery || ''}`.trim();
-                        console.log(`[Dispatcher] 📚 Fetching Library recipes via ASK protocol for: ${queryStr}`);
-                        try {
-                            const embedResponse = await ai.models.embedContent({
-                                model: getEmbeddingModelName(),
-                                contents: queryStr || "429 thrashing fallback strategies"
-                            });
-                            
-                            if (embedResponse && embedResponse.embeddings && embedResponse.embeddings[0]) {
-                                const filterProps = { 'metadata.sourceType': 'INTERNAL_LIBRARY' };
-                                const vResults = await db.queryVectors(embedResponse.embeddings[0].values, 5, filterProps);
-                                if (vResults && vResults.length > 0) {
-                                    let contextStr = vResults.map(r => `Score: ${r.score}\nContent: ${r.text}`).join('\n\n---\n\n');
-                                    results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "SUCCESS", results: contextStr } } });
-                                } else {
-                                    results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "SUCCESS", message: "No relevant strategies found in the Library silo. Proceed with current knowledge." } } });
-                                }
+                        reports.unshift({ timestamp: new Date().toISOString(), subject, content });
+                        if (reports.length > 50) reports = reports.slice(0, 50);
+                        fs.writeFileSync(clerkFile, JSON.stringify(reports, null, 2));
+                        results.push({ functionResponse: { call_id: callId, name: call.name, response: { status: "SUCCESS", method: "LocalDisk" } } });
+                    } catch (e) {
+                        console.error(`[Dispatcher] Execution error in function ${call.name}:`, e);
+                        results.push({ functionResponse: { call_id: callId, name: call.name, response: { status: "ERROR", message: e.message } } });
+                    }
+                } else if (call.name === 'FETCH_LIBRARY_CONTEXT') {
+                    const { technologyStack, failureMode, keywordQuery } = call.args || call.arguments || {};
+                    const queryStr = `${technologyStack || ''} ${failureMode || ''} ${keywordQuery || ''}`.trim();
+                    try {
+                        const embedEnv = {
+                            id: `quota-opt-embed-${Date.now()}`,
+                            type: 'EMBEDDING',
+                            payload: { contents: [{role: 'user', parts: [{text: queryStr || "429 thrashing fallback strategies"}]}] }
+                        };
+                        const embedResponse = await backendDistributor.enqueue(embedEnv);
+                        if (embedResponse.status === 'SUCCESS' && embedResponse.result) {
+                            const filterProps = { 'metadata.sourceType': 'INTERNAL_LIBRARY' };
+                            const vResults = await db.queryVectors(embedResponse.result, 5, filterProps);
+                            if (vResults && vResults.length > 0) {
+                                let contextStr = vResults.map(r => `Score: ${r.score}\nContent: ${r.text}`).join('\n\n---\n\n');
+                                results.push({ functionResponse: { call_id: callId, name: call.name, response: { status: "SUCCESS", results: contextStr } } });
                             } else {
-                                 results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "ERROR", message: "Failed to generate query embedding" } } });
+                                results.push({ functionResponse: { call_id: callId, name: call.name, response: { status: "SUCCESS", message: "No relevant strategies found." } } });
                             }
-                        } catch (e) {
-                            console.error('[Dispatcher] Error fetching library context under Gemini fallback:', e);
-                            results.push({ functionResponse: { id: call.id, name: call.name, response: { status: "ERROR", message: e.message } } });
+                        } else {
+                            results.push({ functionResponse: { call_id: callId, name: call.name, response: { status: "ERROR", message: "Failed to generate embedding" } } });
                         }
+                    } catch (e) {
+                        console.error(`[Dispatcher] Execution error in function ${call.name}:`, e);
+                        results.push({ functionResponse: { call_id: callId, name: call.name, response: { status: "ERROR", message: e.message } } });
                     }
                 }
-
-                history.push({ role: 'user', parts: results });
-
-                const toolResponse = await ai.models.generateContent({
-                    model: optModel, 
-                    contents: history,
-                    config: { systemInstruction: systemInstruction, tools: tools, temperature: 0.7 }
-                });
-                
-                if (toolResponse.usageMetadata) recordTokenUsage(optRoute, toolResponse.usageMetadata);
-                else if (toolResponse.response && toolResponse.response.usageMetadata) recordTokenUsage(optRoute, toolResponse.response.usageMetadata);
-                responseText = toolResponse.text;
-            } else {
-                responseText = response.text;
+            }
+            
+            history.push({ role: 'function', parts: results });
+            envelope.payload.contents = [...history];
+            
+            if (result.next_interaction_id) {
+                envelope.metadata = envelope.metadata || {};
+                envelope.metadata.previous_interaction_id = result.next_interaction_id;
+            }
+            
+            let toolResponseObj = await backendDistributor.enqueue(envelope);
+            if (toolResponseObj.status === 'SUCCESS') {
+                responseText = toolResponseObj.result.text || "";
             }
         }
-
+        
         if (responseText) {
-            const cleanJsonText = responseText.replace(/```json/gi, '').replace(/```/g, '').trim();
+            let cleanJsonText = responseText.replace(/```json/gi, '').replace(/```/g, '').trim();
+            const startIdx = cleanJsonText.indexOf('{');
+            const endIdx = cleanJsonText.lastIndexOf('}');
+            if (startIdx >= 0 && endIdx >= 0 && endIdx >= startIdx) {
+                cleanJsonText = cleanJsonText.substring(startIdx, endIdx + 1);
+            }
             const optimizations = JSON.parse(cleanJsonText);
             let changesMade = false;
+            
             if (optimizations.activePhase && ['preview', 'latest', 'stable'].includes(optimizations.activePhase)) {
                 if (STATE.activePhase !== optimizations.activePhase) {
                     console.log(`[Dispatcher] 🔄 AI Agent shifted global release phase: ${STATE.activePhase} -> ${optimizations.activePhase}`);
@@ -602,89 +580,70 @@ async function optimizeQuotas(forceAudit = false) {
                     changesMade = true;
                 }
             }
-            for (const route of ['A', 'B', 'C', 'D', 'E']) {
-                if (optimizations.adaptiveLimits && optimizations.adaptiveLimits[route] !== undefined) {
-                    const newLimit = parseInt(optimizations.adaptiveLimits[route], 10);
-                    const min = STATE.constraints[route].min;
-                    const max = STATE.constraints[route].max;
-                    
-                    if (!isNaN(newLimit) && newLimit >= min && newLimit <= max) {
-                        STATE.adaptiveLimits[route] = newLimit;
-                        changesMade = true;
-                    }
-                } else if (optimizations[route] !== undefined) {
-                    // Fallback to older schema format where limits were at the top level
+            
+            for (const route of Object.keys(QUOTA_CUBES)) {
+                if (optimizations[route] !== undefined) {
                     const newLimit = parseInt(optimizations[route], 10);
                     const min = STATE.constraints[route].min;
                     const max = STATE.constraints[route].max;
-                    
                     if (!isNaN(newLimit) && newLimit >= min && newLimit <= max) {
                         STATE.adaptiveLimits[route] = newLimit;
                         changesMade = true;
                     }
                 }
-                
+                if (optimizations.adaptiveDeterminismDirective && optimizations.adaptiveDeterminismDirective[route] !== undefined) {
+                    const val = optimizations.adaptiveDeterminismDirective[route];
+                    if (typeof val === 'string' && val.trim().length > 0) {
+                        STATE.adaptiveDeterminismDirective[route] = val;
+                        changesMade = true;
+                    }
+                }
                 if (optimizations.adaptiveTpmLimits && optimizations.adaptiveTpmLimits[route] !== undefined) {
-                    const newTpmLimit = parseInt(optimizations.adaptiveTpmLimits[route], 10);
-                    if (!isNaN(newTpmLimit) && newTpmLimit > 0) {
-                        STATE.adaptiveTpmLimits[route] = newTpmLimit;
+                    const newTpm = parseInt(optimizations.adaptiveTpmLimits[route], 10);
+                    if (!isNaN(newTpm) && newTpm >= 20000) {
+                        STATE.adaptiveTpmLimits[route] = newTpm;
                         changesMade = true;
                     }
                 }
-                
                 if (optimizations.adaptiveTimeouts && optimizations.adaptiveTimeouts[route] !== undefined) {
-                    const newTimeout = parseInt(optimizations.adaptiveTimeouts[route], 10);
-                    if (!isNaN(newTimeout) && newTimeout >= 60000) {
-                        STATE.adaptiveTimeouts[route] = newTimeout;
+                    const val = parseInt(optimizations.adaptiveTimeouts[route], 10);
+                    // AI_DIRECTIVE: Floor is locked to 600,000ms (10 minutes) to protect deep reasoning models.
+                    const PROTECTED_MIN_TIMEOUT = 600000;
+                    if (!isNaN(val) && val >= PROTECTED_MIN_TIMEOUT && val <= 1800000) {
+                        STATE.adaptiveTimeouts[route] = val;
                         changesMade = true;
                     }
                 }
-                
                 if (optimizations.adaptivePadding && optimizations.adaptivePadding[route] !== undefined) {
-                    const newPadding = parseFloat(optimizations.adaptivePadding[route]);
-                    if (!isNaN(newPadding) && newPadding > 0 && newPadding <= 2.0) {
-                        STATE.adaptivePadding[route] = newPadding;
+                    const val = parseFloat(optimizations.adaptivePadding[route]);
+                    if (!isNaN(val) && val >= 0.5 && val <= 2.5) {
+                        STATE.adaptivePadding[route] = val;
                         changesMade = true;
                     }
                 }
             }
+            
             if (changesMade) {
-                console.log(`[Dispatcher] 🧠 AI Agent (Flash 3.1) dynamically optimized quotas: ${JSON.stringify(STATE.adaptiveLimits)}`);
+                STATE.lastOptUpdateAt = now;
+                if (jobType === 'QUOTA_SUPERVISOR') {
+                    STATE.lastDeepThoughtAt = now;
+                }
+                console.log(`[Dispatcher] 📈 AI optimizations successfully applied and saved.`);
                 saveState();
+            } else {
+                console.log(`[Dispatcher] ℹ️ AI decided no changes were necessary.`);
             }
         }
     } catch (e) {
-        const errMsg = e && typeof e === 'object' ? (e.message || JSON.stringify(e)) : String(e);
-        
-        // If the system boots up with a dummy/invalid API key, gracefully disable the optimization
-        // interval without vomiting a raw stack trace to the console, as this is an expected configuration state.
-        if (errMsg.includes('API_KEY_INVALID') || errMsg.includes('API key not valid')) {
-            console.warn(`[Dispatcher] AI Quota Optimization disabled: The provided Gemini API Key is invalid or unauthorized.`);
-            clearInterval(globalThis.optimizationInterval);
+        if (e.message && e.message.includes('Missing or Invalid API Key')) {
+            console.log(`[Dispatcher] ℹ️ Quota Optimization skipped (No API Key available).`);
         } else {
-            // Log the error but DO NOT clear the interval here. Transient network drops 
-            // (e.g. 503 Service Unavailable, Socket Hang Up) should not permanently disable the background optimizer.
-            const isAzureThrottled = errMsg.includes('429');
-            console.error(`[Dispatcher] Optimization routine encountered an error. It will retry next cycle. ${isAzureThrottled ? 'Azure 429 Throttle Detected.' : ''}\nError: ${errMsg}`);
-            
-            // If the route was actively decided, explicitly penalize it for the failure
-            // to ensure standard API execution knows this route is burning out
-            if (selectedOptRoute) {
-                if (isAzureThrottled || errMsg.includes('429')) {
-                    reportOutcome(selectedOptRoute, false, { status: 429, message: '429 RESOURCE_EXHAUSTED' });
-                } else {
-                    reportOutcome(selectedOptRoute, false, { message: errMsg });
-                }
-            }
+            console.error(`[Dispatcher] ❌ Quota Optimization Loop failed:`, e);
         }
     } finally {
         isOptimizing = false;
     }
 }
-
-// Initial delayed run after 1 minute to establish baseline, then every hour
-setTimeout(optimizeQuotas, 60000);
-globalThis.optimizationInterval = setInterval(optimizeQuotas, 3600000);
 
 /**
  * @param {object} envelope 
@@ -696,182 +655,113 @@ globalThis.optimizationInterval = setInterval(optimizeQuotas, 3600000);
  */
 export function dispatch(envelope) {
     const now = Date.now();
+    shiftWindow();
     const { type, isThinking, excludeRoutes = [], estimatedTokens = 0 } = envelope;
 
-    console.log(`[Dispatcher] Dispatching Type: ${type}, Thinking: ${isThinking}, EstTokens: ${estimatedTokens}`);
-
-    // Cognitive State Tracking
-    if (type === 'CODE' || type === 'RESURRECT_PROJECT' || type === 'DEEP_REASONING' || isThinking) {
-        STATE.lastDeepThoughtAt = now;
-    }
-
-    // 1. Check Local Delegation
-    if (envelope.destinationHint === 'local-agent') {
-        return { action: 'ROUTE', route: 'M', reason: 'DELEGATION_OVERRIDE' };
-    }
-
-    // 2. Define Routing Matrix
-    /** @type {string[]} */
     let affinity = [];
-    
-    if (type === 'CHAT' || type === 'SURVEY') {
-        affinity = ['E', 'B', 'C', 'D', 'A', 'M'];
-    } else if (type === 'CODE' || type === 'RESURRECT_PROJECT' || type === 'TRIAGE' || type === 'C' || type === 'MARKET_FORENSICS') {
-        affinity = ['C', 'A', 'B', 'D', 'M']; // High-fidelity routes
-    } else if (type === 'EMBEDDING') {
-        affinity = ['B', 'A']; 
-    } else if (type === 'A') {
-        affinity = ['A', 'C', 'B', 'D', 'M'];
-    } else if (type === 'B') {
-        affinity = ['B', 'D', 'C', 'A', 'M'];
-    } else if (type === 'D') {
-        affinity = ['D', 'B', 'C', 'A', 'M'];
-    } else if (isThinking) {
-        affinity = ['A', 'B', 'C', 'D', 'M'];
-    } else if (type === 'DEEP_REASONING') {
-        affinity = ['A', 'C', 'B', 'D', 'M']; 
-    } else if (type === 'QUOTA_ARCHITECT') {
-        affinity = ['C']; // Strictly GPT. Only true 4th dimensional orchestrator.
-    } else if (type === 'QUOTA_SUPERVISOR') {
-        affinity = ['D', 'M']; // Lite (Supervisor) or M (User Fallback). Not Flash, which is 3D space.
-    } else if (type === 'SUMMARIZE_CONTEXT') {
-        affinity = ['D']; // Exclusive to Lite Models
-    } else if (type === 'CONNECT_DOTS') {
-        affinity = ['B', 'D']; // Connect dots can use Flash or Lite
+    if (envelope.destinationHint === 'local-agent') {
+        affinity = ['LOCAL_REASONING_HIGH', 'LOCAL_STANDARD_LOW'];
+    } else if (type === 'CODE' || type === 'RESURRECT_PROJECT' || type === 'TRIAGE' || type === 'MARKET_FORENSICS' || type === 'DEEP_REASONING' || isThinking) {
+        affinity = ['CLOUD_REASONING_HIGH', 'CLOUD_REASONING_LOW', 'CLOUD_STANDARD_HIGH', 'LOCAL_REASONING_HIGH'];
+    } else if (type === 'EMBEDDING' || type === 'CHAT' || type === 'SURVEY') {
+        affinity = ['CLOUD_STANDARD_LOW', 'CLOUD_STANDARD_HIGH', 'CLOUD_REASONING_LOW', 'LOCAL_STANDARD_LOW'];
     } else {
-        affinity = ['B', 'D', 'C', 'A', 'M']; 
+        affinity = ['CLOUD_STANDARD_HIGH', 'CLOUD_STANDARD_LOW', 'CLOUD_REASONING_LOW', 'LOCAL_STANDARD_LOW'];
     }
 
-    // Safety Fallback
-    if (!affinity || affinity.length === 0) {
-        console.error(`[Dispatcher] ❌ Affinity calculation failed for type: ${type}. Fallback to B/A/D/C/M.`);
-        affinity = ['B', 'A', 'D', 'C', 'M'];
-    }
+    console.log(`[Dispatcher] 🚦 Evaluating dispatch for ID=${envelope.id}, Type=${type}, estimatedTokens=${estimatedTokens}, affinity=[${affinity.join(', ')}], excluded=[${excludeRoutes.join(', ')}]`);
 
-    console.log(`[Dispatcher] Full Affinity: ${JSON.stringify(affinity)}`);
-    
-    // Filter out routes that were explicitly excluded (e.g., due to failover retries)
-    if (excludeRoutes.length > 0) {
-        affinity = affinity.filter(route => !excludeRoutes.includes(route));
-        console.log(`[Dispatcher] Filtered Affinity (post-exclude): ${JSON.stringify(affinity)}`);
-    }
-
-    // 3. Proactive Gatekeeping
-    let rejectionReason = 'DISPATCH_LOOP_FAILED'; 
-
+    // 3. Filter by excludeRoutes and check cooldowns/quotas
     for (const route of affinity) {
-        
-        // A. Circuit Breaker (Discrepancy Lock)
-        if (now < STATE.cooldownUntil[route]) {
-            const waitTime = Math.ceil((STATE.cooldownUntil[route] - now) / 1000);
-            console.warn(`[Dispatcher] 🛑 Route ${route} Locked. Cooling down for ${waitTime}s.`);
-            rejectionReason = `CIRCUIT_BREAKER_${route}`;
-            continue; 
+        if (excludeRoutes.includes(route)) {
+            console.log(`[Dispatcher] ⏭️ Route ${route} skipped: excluded in excludeRoutes.`);
+            continue;
         }
 
-        // B. Thinking Mode Scheduler (Route A only)
-        if (route === 'A' && isThinking) {
-            // Check Daily Hard Cap
-            if (STATE.thinkingUsed >= STATE.constraints.THINKING_DAILY_LIMIT) {
-                console.warn(`[Dispatcher] 🧠 Thinking Quota Exhausted (${STATE.thinkingUsed}/${STATE.constraints.THINKING_DAILY_LIMIT}).`);
-                rejectionReason = 'THINKING_QUOTA_EXHAUSTED';
-                continue; // Fallback to next route
-            }
-            
-            // Check Appointment Time (1.5 Hour Interval)
-            if (now < STATE.nextThinkingSlot) {
-                const minutesLeft = Math.ceil((STATE.nextThinkingSlot - now) / 60000);
-                console.log(`[Dispatcher] ⏳ Thinking Appointment Not Ready. Next slot in ${minutesLeft} mins.`);
-                rejectionReason = 'THINKING_SLOT_NOT_READY';
-                continue; // Fallback to next route
-            }
+        if (STATE.cooldownUntil[route] && now < STATE.cooldownUntil[route]) {
+            const remainingSec = Math.ceil((STATE.cooldownUntil[route] - now) / 1000);
+            console.log(`[Dispatcher] ⏭️ Route ${route} skipped: on cooldown for ${remainingSec}s (until ${new Date(STATE.cooldownUntil[route]).toISOString()}).`);
+            continue;
         }
 
-        // C. Rate Limits (Adaptive RPM & Static Daily)
-        const currentLimit = STATE.adaptiveLimits[route];
-        const dailyLimit = STATE.constraints[route].daily;
-        
-        if (STATE.rpd[route] >= dailyLimit) {
-             console.warn(`[Dispatcher] 🛑 Route ${route} Daily Limit Hit (${STATE.rpd[route]}/${dailyLimit}).`);
-             rejectionReason = `DAILY_LIMIT_REACHED_${route}`;
-             continue;
-        }
-
-    // D. Token Minute Limits (TPM Pre-flight check)
-        if (estimatedTokens > 0) {
-            // We removed the hard skip for Route C so aiExecutor can chunk it
-            const routeConstraints = STATE.constraints[route] || DEFAULT_CONSTRAINTS[route];
-            // Ensure we check DEFAULT_CONSTRAINTS as well in case disk state is old
-            let tokenCap = routeConstraints.tpm || DEFAULT_CONSTRAINTS[route]?.tpm || 100000; 
-            
-            // Override with adaptiveTpmLimits if Quota Architect set it
-            if (STATE.adaptiveTpmLimits && typeof STATE.adaptiveTpmLimits[route] === 'number') {
-                tokenCap = STATE.adaptiveTpmLimits[route];
+        const limits = STATE.constraints[route];
+        if (limits) {
+            // Check limits
+            const modelName = getModelName(route);
+            const modelMeta = getModelMetadata(modelName);
+            const rpmLimit = modelMeta?.rpm || 60;
+            const currentRpm = STATE.rpm[modelName] || 0;
+            if (currentRpm >= rpmLimit) {
+                console.log(`[Dispatcher] ⏭️ Route ${route} (model ${modelName}) skipped: RPM exhausted (${currentRpm}/${rpmLimit}).`);
+                continue;
             }
-
-            const currentTpm = STATE.tpm ? (STATE.tpm[route] || 0) : 0;
-            if (currentTpm + estimatedTokens > tokenCap) {
-                console.warn(`[Dispatcher] 🛑 Route ${route} TPM Limit Pre-Empted. Burning ${estimatedTokens} would exceed ${tokenCap}. Curr: ${currentTpm}`);
-                rejectionReason = `TPM_LIMIT_REACHED_${route}`;
+            const currentRpd = STATE.rpd[route] || 0;
+            if (currentRpd >= limits.daily) {
+                console.log(`[Dispatcher] ⏭️ Route ${route} skipped: RPD daily limit reached (${currentRpd}/${limits.daily}).`);
+                continue;
+            }
+            const tpmLimit = modelMeta?.tpm || 100000;
+            const currentTpm = STATE.tpm[modelName] || 0;
+            if (currentTpm + estimatedTokens >= tpmLimit) {
+                console.log(`[Dispatcher] ⏭️ Route ${route} (model ${modelName}) skipped: TPM limit exceeded (${currentTpm} + ${estimatedTokens} >= ${tpmLimit}).`);
                 continue;
             }
         }
-
-        if (STATE.rpm[route] < currentLimit) {
-            // Allocate
-            STATE.rpm[route]++;
-            STATE.rpd[route]++;
-            if (STATE.tpm) STATE.tpm[route] += estimatedTokens;
-            
-            // Handle Thinking Specific Allocation
-            if (route === 'A' && isThinking) {
-                STATE.thinkingUsed++;
-                // Schedule next appointment 1.5 hours from now
-                STATE.nextThinkingSlot = now + STATE.constraints.THINKING_INTERVAL;
-            }
-            
-            console.log(`[Dispatcher] ✅ ROUTE RESERVED: ${route} | RPM: ${STATE.rpm[route]}/${currentLimit} | Thinking: ${isThinking ? STATE.thinkingUsed : 'N/A'}`);
-            saveState(); // Save on allocation
-            return { action: 'ROUTE', route: route, reason: 'QUOTA_AVAILABLE' };
-        } else {
-            console.warn(`[Dispatcher] ⚠️ Route ${route} RPM Limit Hit (${STATE.rpm[route]}/${currentLimit}).`);
-            rejectionReason = `RPM_LIMIT_REACHED_${route}`;
+        
+        let requiresDecomposition = false;
+        let initialCubeThinking = QUOTA_CUBES[affinity[0]].thinking;
+        
+        // Trigger decomposition if we drop from a thinking tier to a standard tier,
+        // OR if we exhaust all cloud routes and drop to a LOCAL (Human API) tier.
+        if ((initialCubeThinking === true && QUOTA_CUBES[route].thinking === false) || QUOTA_CUBES[route].isLocal) {
+            requiresDecomposition = true;
         }
+
+        const modelName = getModelName(route);
+        STATE.rpm[modelName] = (STATE.rpm[modelName] || 0) + 1;
+        STATE.rpd[route]++;
+        // Only charge estimated tokens upfront if we are tracking them closely
+        // But recordTokenUsage will do the actual charging.
+        saveState();
+        console.log(`[Dispatcher] ✅ Selected route: ${route} (model=${modelName}, RPM=${STATE.rpm[modelName]}, RPD=${STATE.rpd[route]}, requiresDecomp=${requiresDecomposition})`);
+        return { 
+            action: 'ROUTE', 
+            route: route, 
+            cube: { id: route, ...QUOTA_CUBES[route], requiresDecomposition },
+            reason: 'AFFINITY_MATCH' 
+        };
     }
 
-    console.warn(`[Dispatcher] ❌ AI Routes Blocked/Exhausted. Reason: ${rejectionReason}. Evaluating User (M).`);
-    
-    // Final Fallback: Force Route M (User), BUT respect a hard cap to prevent inbox flooding
-    if (STATE.rpm['M'] >= STATE.constraints.M.max) {
-        console.warn(`[Dispatcher] 🛑 Human inbox limit reached (${STATE.rpm['M']}). Forcing Queue Pause.`);
-        return { action: 'WAIT', reason: 'HUMAN_BOTTLENECK_REACHED' };
+    // fallback
+    console.warn(`[Dispatcher] ⚠️ No viable routes in affinity=[${affinity.join(', ')}] for ID=${envelope.id}. Returning WAIT (ALL_ROUTES_EXHAUSTED_OR_COOLDOWN).`);
+    return { action: 'WAIT', reason: 'ALL_ROUTES_EXHAUSTED_OR_COOLDOWN' };
+}
+
+export function recordTokenUsage(route, tpmIncrement, modelNameOverride = null) {
+    const modelName = modelNameOverride || getModelName(route);
+    if (modelName) {
+        let total = 0;
+        if (typeof tpmIncrement === 'object' && tpmIncrement !== null) {
+            total = tpmIncrement.totalTokenCount || 0;
+            if (STATE.tokenUsage && STATE.tokenUsage[route]) {
+                STATE.tokenUsage[route].input += tpmIncrement.promptTokenCount || 0;
+                STATE.tokenUsage[route].output += tpmIncrement.candidatesTokenCount || 0;
+                STATE.tokenUsage[route].total += total;
+            }
+        } else {
+            total = Number(tpmIncrement) || 0;
+        }
+        STATE.tpm[modelName] = (STATE.tpm[modelName] || 0) + total;
+        saveState();
     }
-
-    STATE.rpm['M']++;
-    STATE.rpd['M']++;
-    saveState();
-    return { action: 'ROUTE', route: 'M', reason: 'NO_WAIT_FALLBACK_TO_USER' };
 }
 
-export function recordTokenUsage(route, metadata) {
-    if (!metadata || !STATE.tokenUsage[route]) return;
-    STATE.tokenUsage[route].input += (metadata.promptTokenCount || 0);
-    STATE.tokenUsage[route].output += (metadata.candidatesTokenCount || 0);
-    STATE.tokenUsage[route].total += (metadata.totalTokenCount || 0);
-    saveState();
-}
-
-/**
- * Adaptive Rate Control (AIMD)
- * @param {string} route 
- * @param {boolean} success 
- * @param {any} [errorDetails]
- */
 export function reportOutcome(route, success, errorDetails = null) {
     if (!STATE.constraints[route]) return;
+    if (!STATE.successStreak) STATE.successStreak = {};
 
     if (success) {
-        STATE.successStreak[route]++;
+        STATE.successStreak[route] = (STATE.successStreak[route] || 0) + 1;
     } else {
         STATE.successStreak[route] = 0;
         let cooldownMs = 15000; // default 15s circuit breaker
@@ -879,12 +769,19 @@ export function reportOutcome(route, success, errorDetails = null) {
         if (errorDetails) {
             const extMsg = typeof errorDetails === 'object' ? (errorDetails.message || JSON.stringify(errorDetails)) : String(errorDetails);
             
-            // Look for Google's native retry delay (e.g., "Please retry in 47s" or "47.18s")
-            const match = extMsg.match(/retry in\s*(\d+(\.\d+)?)s/i);
-            if (match && match[1]) {
-                 cooldownMs = (parseFloat(match[1]) * 1000) + 1000; // Use provider delay + 1s buffer
-            } else if (extMsg.includes('429') || extMsg.includes('RESOURCE_EXHAUSTED')) {
-                 cooldownMs = 60000; // back off 60 seconds explicitly
+            if (errorDetails.retryAfterMs) {
+                cooldownMs = parseInt(errorDetails.retryAfterMs, 10) + 1000;
+            } else if (errorDetails.xRatelimitResetRequests) {
+                // reset is usually in seconds
+                cooldownMs = (parseFloat(errorDetails.xRatelimitResetRequests) * 1000) + 1000;
+            } else {
+                // Look for Google's native retry delay (e.g., "Please retry in 47s" or "47.18s")
+                const match = extMsg.match(/retry in\s*(\d+(\.\d+)?)s/i);
+                if (match && match[1]) { 
+                    cooldownMs = (parseFloat(match[1]) * 1000) + 1000; // Use provider delay + 1s buffer
+                } else if (extMsg.includes('429') || extMsg.includes('RESOURCE_EXHAUSTED')) { 
+                    cooldownMs = 60000; // back off 60 seconds explicitly
+                }
             }
         }
         
@@ -899,40 +796,42 @@ export function requestPollWindow() {
     // Gate requests based on dynamic 429-backoff delays and quota health
     const now = Date.now();
     
-    // 1. Check dynamic 429-backoff delays across primary routes
-    for (const route of ['A', 'B', 'C']) {
-        if (STATE.cooldownUntil[route] && now < STATE.cooldownUntil[route]) {
-            console.log(`[Distributor] Poll window denied. Route ${route} is in cooldown for ${Math.round((STATE.cooldownUntil[route]-now)/1000)}s.`);
-            return false;
-        }
-    }
+    let availableRoutes = 0;
     
-    // 2. Check global free-tier quota health (prevent loop thrashing if we are near limits)
-    let quotaHealth = true;
-    for (const route of ['A', 'B', 'C']) {
+    // Check dynamic 429-backoff delays and global free-tier quota health across primary routes
+    for (const route of ['CLOUD_REASONING_HIGH', 'CLOUD_REASONING_LOW', 'CLOUD_STANDARD_HIGH']) {
+        const inCooldown = STATE.cooldownUntil[route] && now < STATE.cooldownUntil[route];
+        let quotaExhausted = false;
+        
         if (STATE.constraints[route]) {
              if (STATE.rpd[route] >= STATE.constraints[route].daily * 0.95) {
-                 quotaHealth = false;
-                 console.log(`[Distributor] Poll window denied. Route ${route} daily quota is near exhaustion (>95%).`);
+                 quotaExhausted = true;
              }
+        }
+        
+        if (!inCooldown && !quotaExhausted) {
+            availableRoutes++;
+        } else if (inCooldown) {
+            console.log(`[Distributor] Route ${route} is in cooldown for ${Math.round((STATE.cooldownUntil[route]-now)/1000)}s.`);
+        } else if (quotaExhausted) {
+            console.log(`[Distributor] Route ${route} daily quota is near exhaustion (>95%).`);
         }
     }
     
-    if (!quotaHealth) return false;
+    if (availableRoutes === 0) {
+        console.log(`[Distributor] Poll window denied. All primary routes (A, B, C) are in cooldown or exhausted.`);
+        return false;
+    }
     
     return true; // Window leased
 }
 
 export function getSnapshot() {
     const snapshot = JSON.parse(JSON.stringify(STATE));
-    snapshot.dailyLimits = {
-        A: STATE.constraints.A.daily,
-        B: STATE.constraints.B.daily,
-        C: STATE.constraints.C.daily,
-        D: STATE.constraints.D.daily,
-        E: STATE.constraints.E.daily,
-        M: STATE.constraints.M.daily
-    };
+    snapshot.dailyLimits = {};
+    for (const key of Object.keys(STATE.constraints)) {
+        snapshot.dailyLimits[key] = STATE.constraints[key].daily;
+    }
     
     // Inject recent Clerk Reports into the snapshot so the AI remembers its previous reasoning
     try {
@@ -941,7 +840,36 @@ export function getSnapshot() {
             const reports = JSON.parse(fs.readFileSync(clerkFile, 'utf8'));
             snapshot.recentClerkReports = reports.slice(0, 3); // Only feed the last 3 reports to save context
         }
-    } catch(e){}
+    } catch(e){ /* ignore */ }
 
     return snapshot;
+}
+
+/**
+ * Computes the dynamic cognitive potential of a route taking saturation into account.
+ * @param {string} route 
+ * @returns {number} 0.0 to 5.0 scale
+ */
+export function calculateDynamicPotential(route) {
+    const cube = QUOTA_CUBES[route];
+    if (!cube) return 0;
+    
+    const modelName = getModelName(route);
+    const rpmLimit = STATE.adaptiveLimits[route] || cube.start;
+    const currentRpm = STATE.rpm[modelName] || 0;
+    const rpmSaturation = Math.min(1.0, currentRpm / rpmLimit);
+    
+    let cooldownSaturation = 0;
+    if (STATE.cooldownUntil[route] && STATE.cooldownUntil[route] > Date.now()) {
+        cooldownSaturation = 1.0;
+    }
+    
+    const saturation = Math.max(rpmSaturation, cooldownSaturation);
+    
+    return cube.basePotential * (1.0 - saturation);
+}
+
+export function getBasePotential(route) {
+    const cube = QUOTA_CUBES[route];
+    return cube ? cube.basePotential : 0;
 }

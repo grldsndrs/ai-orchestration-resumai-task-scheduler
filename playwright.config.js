@@ -8,7 +8,7 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   reporter: 'html',
   use: {
-    baseURL: 'http://internal-host.example.com',
+    baseURL: 'http://127.0.0.1:3000',
     trace: 'on-first-retry',
   },
   projects: [
@@ -19,7 +19,7 @@ export default defineConfig({
   ],
   webServer: {
     command: 'npx concurrently "npm run dev" "npx cross-env AZURITE_SKIP_API_VERSION_CHECK=true npx azurite --silent --location azurite --debug azurite/debug.log --skipApiVersionCheck"',
-    url: 'http://internal-host.example.com',
+    url: 'http://127.0.0.1:3000',
     reuseExistingServer: !process.env.CI,
     timeout: 120 * 1000,
   },

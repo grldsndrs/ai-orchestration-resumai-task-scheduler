@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SurveySession, SurveyTask, SurveyUrlType } from '../engine/types';
-import { CheckCircle, Circle, Play, Check, X, ExternalLink, RefreshCw, AlertTriangle, Plus, ChevronDown, ChevronUp, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { CheckCircle, Circle, Play, Check, X, ExternalLink, RefreshCw, AlertTriangle, Plus, ChevronDown, ChevronUp, PanelLeftClose, PanelLeftOpen, Anchor } from 'lucide-react';
 import ChatPanel from './ChatPanel';
 import { AIFeatureMan } from '../services/AIFeatureMan';
+import { useJobFlow } from '../contexts/JobFlowContext';
+import { RoutingService } from '../services/RoutingService';
 
 export default function SurveyWorkspace() {
+    const { msaJobDesc, forensicsJSON, originalMessageId } = useJobFlow();
     const [session, setSession] = useState<SurveySession>({ tasks: [], auditLog: [] });
     const [activeTask, setActiveTask] = useState<SurveyTask | null>(null);
     const [surveyUrl, setSurveyUrl] = useState('');
@@ -12,6 +15,7 @@ export default function SurveyWorkspace() {
     const [hydrateContent, setHydrateContent] = useState('');
     const [manualResult, setManualResult] = useState('');
     const [isHydrating, setIsHydrating] = useState(false);
+    const [isAnchoring, setIsAnchoring] = useState(false);
     const [expandedTasks, setExpandedTasks] = useState<Set<string>>(new Set());
     const [isHeaderExpanded, setIsHeaderExpanded] = useState(false);
 
@@ -251,6 +255,46 @@ export default function SurveyWorkspace() {
         if (newSet.has(taskId)) newSet.delete(taskId);
         else newSet.add(taskId);
         setExpandedTasks(newSet);
+    };
+
+    const handleAnchorContext = async () => {
+        if (!originalMessageId) {
+            alert("No original email message ID found. Please make sure you ingested the invite from Outlook first.");
+            return;
+        }
+        setIsAnchoring(true);
+        try {
+            // Get survey chat history
+            let surveyContext = '';
+            try {
+                const history = localStorage.getItem('survey_chat_history');
+                if (history) {
+                    const parsed = JSON.parse(history);
+                    surveyContext = parsed.map((m: any) => `${m.role.toUpperCase()}: ${m.content}`).join('\n\n');
+                }
+            } catch(e) {}
+            
+            const req = await fetch('/api/networking/context', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${(window as any).msalToken || ''}` },
+                body: JSON.stringify({
+                    messageId: originalMessageId,
+                    msaJobDesc,
+                    forensicsJSON,
+                    surveyContext
+                })
+            });
+            if (!req.ok) {
+                const err = await req.json();
+                throw new Error(err.error || 'Failed to anchor context');
+            }
+            alert("Context successfully anchored to thread!");
+        } catch (e: any) {
+            console.error("Anchoring failed", e);
+            alert("Failed to anchor: " + e.message);
+        } finally {
+            setIsAnchoring(false);
+        }
     };
 
     return (
@@ -579,11 +623,21 @@ export default function SurveyWorkspace() {
             >
                 <div className="p-3 border-b border-slate-800 bg-slate-950 flex items-center justify-between">
                     <h3 className="text-sm font-bold text-indigo-400">Survey Assistant</h3>
+                    {originalMessageId && (
+                        <button
+                            onClick={handleAnchorContext}
+                            disabled={isAnchoring}
+                            className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white px-2 py-1 rounded text-xs font-bold transition-colors flex items-center gap-1"
+                        >
+                            {isAnchoring ? <RefreshCw size={12} className="animate-spin" /> : <Anchor size={12} />}
+                            Anchor Context to Thread
+                        </button>
+                    )}
                 </div>
                 <div className="flex-1 min-h-0 relative">
                     <ChatPanel 
                         results={[]} 
-                        refineryContext={`SURVEY WORKSPACE SESSION URLs:\n${session.tasks.map(t => `- [${t.type}] ${t.url} (Status: ${t.status})`).join('\n')}\n\nACTIVE TASK ANALYSIS:\n${activeTask?.analysis || 'None'}`} 
+                        refineryContext={`SURVEY WORKSPACE SESSION URLs:\n${session.tasks.map(t => `- [${t.type}] ${t.url} (Status: ${t.status})`).join('\n')}\n\nACTIVE TASK ANALYSIS:\n${activeTask?.analysis || 'None'}\n\nJOB APPLICATION HUB CONTEXT (JD/COMPANY):\n${msaJobDesc ? msaJobDesc : 'None'}\n\nFORENSICS JSON:\n${forensicsJSON ? JSON.stringify(forensicsJSON) : 'None'}`} 
                         simulationLogs={[]} 
                         activeView="survey-workspace" 
                         sdkKnowledge={{ lastUpdated: '', analysis: '', snippet: '' }} 

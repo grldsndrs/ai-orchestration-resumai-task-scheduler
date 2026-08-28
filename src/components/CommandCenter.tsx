@@ -17,7 +17,7 @@ export default function CommandCenter() {
   const fetchNexusTasks = async () => {
       try {
           const tasks = await RoutingService.getPendingTasks();
-          setNexusTasks(tasks.filter(t => t.subject.startsWith('[NEXUS]')));
+          setNexusTasks(tasks);
       } catch (e) {
           console.error("Failed to fetch Nexus tasks", e);
       }
@@ -264,7 +264,7 @@ export default function CommandCenter() {
             {nexusTasks.map((task) => (
               <div key={task.id} draggable className="p-3 bg-emerald-900/20 rounded-lg cursor-move text-sm border border-emerald-500/50 hover:border-emerald-400 transition-colors shadow-sm group">
                 <div className="flex justify-between items-start">
-                  <span className="font-medium">{task.subject.replace('[NEXUS] ', '')}</span>
+                  <span className="font-medium">{task.subject}</span>
                   <ExternalLink size={12} className="opacity-0 group-hover:opacity-100 transition-opacity" />
                 </div>
                 <div className="text-[10px] text-slate-400 mt-1 truncate">{task.body.replace(/<[^>]*>/g, '').substring(0, 60)}...</div>

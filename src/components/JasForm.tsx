@@ -4,6 +4,7 @@ import { Search, Users, Play, Trello, CheckCircle, RefreshCw, AlertCircle, Targe
 import { RoutingService } from '../services/RoutingService';
 import { AIFeatureMan } from '../services/AIFeatureMan';
 import { marked } from 'marked';
+import { useJobFlow } from '../contexts/JobFlowContext';
 import WordCloud from './WordCloud';
 
 interface JasFormProps {
@@ -15,6 +16,8 @@ interface JasFormProps {
 }
 
 export default function JasForm({ initialJobDescription, initialMarketAnalysis, initialSpinStrategy, itemId: propItemId, onSave }: JasFormProps = {}) {
+    const { setOriginalMessageId } = useJobFlow();
+    React.useEffect(() => { if (propItemId) setOriginalMessageId(propItemId); }, [propItemId, setOriginalMessageId]);
     const [activeTab, setActiveTab] = useState<'input' | 'strategy' | 'artifacts' | 'context'>('input');
     const [itemId, setItemId] = useState<string | null>(propItemId || null);
     const [isProcessing, setIsProcessing] = useState(false);
@@ -37,7 +40,9 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                 if (office && office.context && office.context.mailbox && office.context.mailbox.item) {
                     office.context.mailbox.item.body.getAsync(office.CoercionType.Text, (result: any) => {
                         if (result.status === office.AsyncResultStatus.Succeeded) {
-                            setJobDescription(result.value);
+                            let val = result.value || '';
+                            if (val.length > 50000) val = val + '...[TRUNCATED]';
+                            setJobDescription(val);
                         }
                     });
                 }
@@ -357,7 +362,7 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                                     Extracted Links
                                 </h3>
                                 <div className="space-y-2">
-                                    {marketAnalysis.links.map((link: string, i: number) => (
+                                    {(marketAnalysis.links && Array.isArray(marketAnalysis.links) ? marketAnalysis.links : []).map((link: string, i: number) => (
                                         <div key={i} className="flex items-center justify-between group">
                                             <a 
                                                 href={link} 
@@ -401,7 +406,7 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                                             <p className="text-xs opacity-80">Confidence: {marketAnalysis.ghostAnalysis.confidenceScore}%</p>
                                             {marketAnalysis.ghostAnalysis.redFlags && marketAnalysis.ghostAnalysis.redFlags.length > 0 && (
                                                 <ul className="mt-2 text-xs space-y-1 text-rose-700">
-                                                    {marketAnalysis.ghostAnalysis.redFlags.map((flag: string, i: number) => (
+                                                    {(marketAnalysis.ghostAnalysis.redFlags && Array.isArray(marketAnalysis.ghostAnalysis.redFlags) ? marketAnalysis.ghostAnalysis.redFlags : []).map((flag: string, i: number) => (
                                                         <li key={i}>• {flag}</li>
                                                     ))}
                                                 </ul>
@@ -523,7 +528,7 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                                         <div>
                                             <p className="text-[10px] font-bold text-indigo-300 uppercase mb-1">Narrative Hooks</p>
                                             <ul className="text-[11px] space-y-1">
-                                                {spinStrategy.copilotBrief.keyFacts.map((fact: string, i: number) => (
+                                                {(spinStrategy.copilotBrief.keyFacts && Array.isArray(spinStrategy.copilotBrief.keyFacts) ? spinStrategy.copilotBrief.keyFacts : []).map((fact: string, i: number) => (
                                                     <li key={i} className="flex items-start gap-2">
                                                         <span className="text-indigo-400 mt-0.5">•</span>
                                                         {fact}
@@ -534,7 +539,7 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                                         <div>
                                             <p className="text-[10px] font-bold text-indigo-300 uppercase mb-1">Suggested Drafts</p>
                                             <div className="space-y-2">
-                                                {spinStrategy.copilotBrief.suggestedDrafts.map((draft: any, i: number) => (
+                                                {(spinStrategy.copilotBrief.suggestedDrafts && Array.isArray(spinStrategy.copilotBrief.suggestedDrafts) ? spinStrategy.copilotBrief.suggestedDrafts : []).map((draft: any, i: number) => (
                                                     <div key={i} className="bg-indigo-800/50 p-2 rounded border border-indigo-700/50">
                                                         <p className="text-[11px] font-bold">{draft.title}</p>
                                                         <p className="text-[10px] text-indigo-200 italic">{draft.description}</p>
@@ -561,7 +566,7 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                                     Drill Plan
                                 </h3>
                                 <div className="space-y-4">
-                                    {drillPlan.map((item: any, i: number) => (
+                                    {(drillPlan && Array.isArray(drillPlan) ? drillPlan : []).map((item: any, i: number) => (
                                         <div key={i} className="border-l-2 border-indigo-200 pl-4 py-1">
                                             <div className="flex items-center justify-between mb-1">
                                                 <p className="text-sm font-bold text-slate-800">{item.skill}</p>
@@ -571,7 +576,7 @@ export default function JasForm({ initialJobDescription, initialMarketAnalysis, 
                                             </div>
                                             <p className="text-xs text-slate-500 mb-2">{item.reason}</p>
                                             <ul className="space-y-1">
-                                                {item.tasks.map((task: string, j: number) => (
+                                                {(item.tasks && Array.isArray(item.tasks) ? item.tasks : []).map((task: string, j: number) => (
                                                     <li key={j} className="text-xs text-slate-600 flex items-start gap-2">
                                                         <span className="text-indigo-400 mt-0.5">•</span>
                                                         {task}

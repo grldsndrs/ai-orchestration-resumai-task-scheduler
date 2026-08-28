@@ -1,0 +1,1 @@
+export const HIGH_FIDELITY_DECOMPOSITION_RULE = "The goal is high-fidelity synthesis. The proposed body must capture the conceptual depth and raw details of the source document without lossy condensation.";

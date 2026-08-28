@@ -1,5 +1,6 @@
 {
   "name": "nexus-career-and-life-operations",
   "description": "Velvet Rope Proxy & Control Plane for MS365. Protects Deep Work slots by intercepting, analyzing, and scheduling incoming traffic using Agentic AI workflows. [SYSTEM NOTE: NEVER ADJUST ARCHITECTURE FOR UI EXPERIENCE]",
-  "requestFramePermissions": ["allow-popups", "allow-popups-to-escape-sandbox"]
+  "requestFramePermissions": ["allow-popups", "allow-popups-to-escape-sandbox"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

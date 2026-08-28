@@ -70,43 +70,20 @@ export function DataScienceDashboard({
 
   const handleEmbedInOutlook = async () => {
     try {
-      const payload = JSON.stringify({
-        action: "DATA_SCIENCE_VISUALIZATION",
-        visualization: {
-          title, description, chartType, data, xAxisKey, dataKey, annotations, series
-        }
-      }, null, 2);
-      
-      const wrappedPayload = `\`\`\`json\n===NEXUS_VIZ_START===\n${payload}\n===NEXUS_VIZ_END===\n\`\`\``;
-      
-      try {
-        await navigator.clipboard.writeText(wrappedPayload);
-      } catch (err) {
-        // Fallback for cross-origin clipboard isolation in Office iFrames
-        const textArea = document.createElement("textarea");
-        textArea.value = wrappedPayload;
-        textArea.style.position = "fixed";
-        textArea.style.top = "0";
-        textArea.style.left = "0";
-        textArea.style.opacity = "0";
-        
-        document.body.appendChild(textArea);
-        textArea.focus();
-        textArea.select();
-        
-        try {
-          const successful = document.execCommand('copy');
-          if (!successful) throw new Error('Fallback copy command failed.');
-        } finally {
-          document.body.removeChild(textArea);
-        }
+      const dataUrl = await handleExportToBase64();
+      if (!dataUrl) {
+          throw new Error("Failed to generate image.");
       }
+      
+      // In Outlook, OfficeFormatService provides insertInlinePictureFromBase64
+      // which safely wraps the addFileAttachmentFromBase64Async and injects the CID into the active cursor
+      await OfficeFormatService.insertInlinePictureFromBase64(dataUrl, "End");
 
       setCopiedToClipboard(true);
       setTimeout(() => setCopiedToClipboard(false), 3000);
     } catch (error) {
-      console.error('An error occurred during copying to clipboard:', error);
-      alert('Failed to copy to clipboard.');
+      console.error('An error occurred during embedding to Outlook:', error);
+      alert('Failed to embed in Outlook. Please ensure you are in Compose mode.');
     }
   };
 

@@ -124,7 +124,7 @@ export class MsaGraphClient implements IBusRepository {
             console.warn("[Core] force_dialog_auth flag is set. Bypassing cached tokens.");
             return await globalGetAccessToken(silent);
         }
-    } catch (e) {}
+    } catch (e) { console.warn("[Core] Error getting force_dialog_auth flag:", e); }
 
     if (this.fallbackToken && this.fallbackToken !== 'null' && this.fallbackToken !== 'undefined') {
         if (this.fallbackToken.startsWith('Ew')) {
@@ -148,7 +148,7 @@ export class MsaGraphClient implements IBusRepository {
             }
         }
     } catch (e) {
-        // ignore
+        console.warn("[Core] Error in getAccessToken (roaming/local):", e);
     }
     
     try {
@@ -164,7 +164,7 @@ export class MsaGraphClient implements IBusRepository {
             }
         }
     } catch (e) {
-        // ignore
+        console.warn("[Core] Error in getAccessToken (roaming/local):", e);
     }
     
     return await globalGetAccessToken(silent);

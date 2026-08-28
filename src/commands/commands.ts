@@ -333,6 +333,24 @@ function getRestId(itemId: string): string {
     return itemId;
 }
 
+// Helper function: Promise wrapper around Office.context.mailbox.item.saveAsync
+export async function saveItemAsync(): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+        const item = Office.context?.mailbox?.item;
+        if (!item || typeof item.saveAsync !== 'function') {
+            return reject(new Error("Office.context.mailbox.item.saveAsync is not available"));
+        }
+        item.saveAsync((result: Office.AsyncResult<string>) => {
+            if (result.status === Office.AsyncResultStatus.Succeeded) {
+                console.log('[Commands] saveItemAsync succeeded. Canonical itemId:', result.value);
+                resolve(result.value);
+            } else {
+                reject(new Error(result.error?.message || "Failed to save item asynchronously"));
+            }
+        });
+    });
+}
+
 // --- RAG Ingestion Commands ---
 
 export async function assimilateMicroIngestion(event: Office.AddinCommands.Event) {
@@ -350,7 +368,7 @@ export async function assimilateMicroIngestion(event: Office.AddinCommands.Event
         const text = await new Promise<string>((resolve, reject) => {
             item.body.getAsync(Office.CoercionType.Text, (result) => {
                 if (result.status === Office.AsyncResultStatus.Succeeded) {
-                    resolve(result.value);
+                    resolve(result.value as any);
                 } else {
                     reject(result.error);
                 }
@@ -368,7 +386,7 @@ export async function assimilateMicroIngestion(event: Office.AddinCommands.Event
                 const contentRes = await new Promise<any>((resolve, reject) => {
                     item.getAttachmentContentAsync(attachment.id, (result) => {
                         if (result.status === Office.AsyncResultStatus.Succeeded) {
-                            resolve(result.value);
+                            resolve(result.value as any);
                         } else {
                             reject(result.error);
                         }
@@ -576,7 +594,12 @@ export async function executeJASForensicsCore(text: string, subject: string, ite
         throw new Error(errorText);
     }
     
-    console.log('[Commands] JAS Forensics result saved and ingested.');
+    console.log("[Commands] JAS Forensics result saved and ingested.");
+    fetch(`${API_BASE_URL}/api/worker/trigger`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accessToken: token })
+    }).catch(e => console.warn("[Commands] Failed to trigger worker", e));
     if (event) await showNotification(event, "JAS Forensics", "✅ Forensics complete and saved to pipeline.");
     return analysis;
 }
@@ -596,7 +619,7 @@ export async function runJASForensics(event: Office.AddinCommands.Event) {
             item.body.getAsync(Office.CoercionType.Text, (result) => {
                 if (result.status === Office.AsyncResultStatus.Succeeded) {
                     console.log('[Commands] Successfully got item body text.');
-                    resolve(result.value);
+                    resolve(result.value as any);
                 } else {
                     console.error('[Commands] Failed to get item body text:', result.error);
                     reject(result.error);
@@ -608,7 +631,16 @@ export async function runJASForensics(event: Office.AddinCommands.Event) {
         const token = await getAccessToken();
         console.log('[Commands] Successfully got access token.');
 
-        await executeJASForensicsCore(text, item.subject, restId, token, event);
+        let safeSubject = '';
+        if (typeof item.subject === 'string') {
+            safeSubject = item.subject;
+        } else if (item.subject && typeof (item.subject as any).getAsync === 'function') {
+            safeSubject = await new Promise<string>(resolve => 
+                (item.subject as any).getAsync((res: any) => resolve(res.value || ''))
+            );
+        }
+
+        await executeJASForensicsCore(text, safeSubject, restId, token, event);
 
     } catch (e: any) {
         console.error('[Commands] Error calling JAS Forensics:', e);
@@ -633,7 +665,7 @@ export async function ingestProject(event: Office.AddinCommands.Event) {
             item.body.getAsync(Office.CoercionType.Text, (result) => {
                 if (result.status === Office.AsyncResultStatus.Succeeded) {
                     console.log('[Commands] Successfully got item body text.');
-                    resolve(result.value);
+                    resolve(result.value as any);
                 } else {
                     console.error('[Commands] Failed to get item body text:', result.error);
                     reject(result.error);
@@ -652,7 +684,7 @@ export async function ingestProject(event: Office.AddinCommands.Event) {
                 const contentRes = await new Promise<any>((resolve, reject) => {
                     item.getAttachmentContentAsync(attachment.id, (result) => {
                         if (result.status === Office.AsyncResultStatus.Succeeded) {
-                            resolve(result.value);
+                            resolve(result.value as any);
                         } else {
                             reject(result.error);
                         }
@@ -696,6 +728,16 @@ export async function ingestProject(event: Office.AddinCommands.Event) {
         }
 
         console.log('[Commands] Sending request to /api/ingest/finalize...');
+        
+        let safeSubject = '';
+        if (typeof item.subject === 'string') {
+            safeSubject = item.subject;
+        } else if (item.subject && typeof (item.subject as any).getAsync === 'function') {
+            safeSubject = await new Promise<string>(resolve => 
+                (item.subject as any).getAsync((res: any) => resolve(res.value || ''))
+            );
+        }
+
         const response = await fetch(`${API_BASE_URL}/api/ingest/finalize`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -703,7 +745,7 @@ export async function ingestProject(event: Office.AddinCommands.Event) {
                 category: 'MSA: Project',
                 analysis: analysisResult.analysis,
                 accessToken: token,
-                subject: item.subject,
+                subject: safeSubject,
                 itemId: restId,
                 attachments: attachmentDataData
             })
@@ -779,7 +821,8 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
             // Try Attachments first
             try {
                 const attRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${msgId}/attachments`, {
-                    headers: { 'Authorization': `Bearer ${token}` }
+                    headers: { 'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"' }
                 });
                 await handle401Response(attRes);
                 if (attRes.ok) {
@@ -805,7 +848,8 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
                 const jobDescId = `String {00020329-0000-0000-C000-000000000046} Name Nexus.JAS.JobDescription`;
                 const filterQuery = `id eq '${marketPropId}' or id eq '${jobDescId}'`;
                 const extRes = await fetch(`https://graph.microsoft.com/v1.0/me/messages/${msgId}?$expand=singleValueExtendedProperties($filter=${encodeURIComponent(filterQuery)})`, {
-                    headers: { 'Authorization': `Bearer ${token}` }
+                    headers: { 'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"' }
                 });
                 await handle401Response(extRes);
                 if (extRes.ok) {
@@ -873,7 +917,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
             jobDescription = await new Promise<string>((resolve, reject) => {
                 item.body.getAsync(Office.CoercionType.Text, (result) => {
                     if (result.status === Office.AsyncResultStatus.Succeeded) {
-                        resolve(result.value);
+                        resolve(result.value as any);
                     } else {
                         reject(result.error);
                     }
@@ -898,6 +942,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"',
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify(spinAttachment)
@@ -1005,6 +1050,7 @@ export async function runJASDebateStrategy(event: Office.AddinCommands.Event) {
                         method: 'POST',
                         headers: {
                             'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"',
                             'Content-Type': 'application/json'
                         },
                         body: JSON.stringify(txtAttachment)
@@ -1040,7 +1086,7 @@ export async function runLazarusModernize(event: Office.AddinCommands.Event) {
         const text = await new Promise<string>((resolve, reject) => {
             item.body.getAsync(Office.CoercionType.Text, (result) => {
                 if (result.status === Office.AsyncResultStatus.Succeeded) {
-                    resolve(result.value);
+                    resolve(result.value as any);
                 } else {
                     reject(result.error);
                 }
@@ -1063,10 +1109,45 @@ export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
     try {
         const item = Office.context.mailbox.item;
         if (!item) throw new Error("No item found");
+        let activeItemId = item.itemId;
+
+        // 🟢 Force Save for New Drafts: Ensure canonical itemId exists before proceeding
+        if (!item.itemId) {
+            console.log('[Commands] Draft has no itemId. Triggering saveItemAsync()...');
+            try {
+                const canonicalId = await saveItemAsync();
+                activeItemId = canonicalId;
+                console.log(`[Commands] Draft saved successfully. Canonical itemId: ${canonicalId}`);
+            } catch (saveError: any) {
+                console.error('[Commands] Failed to save draft:', saveError);
+                await showNotification(event, "Error", `❌ Failed to save draft to server: ${saveError.message || saveError}`);
+                event.completed();
+                return;
+            }
+        }
 
         console.log('[Commands] renderPrintDashboard: Showing notification...');
         await showNotification(event, "Print Dashboard", "Generating PR/Clerk Report...");
         console.log('[Commands] renderPrintDashboard: Notification shown.');
+
+        let emailSubject = "Print View";
+        try {
+            if (item.subject && typeof (item.subject as any).getAsync === 'function') {
+                emailSubject = await new Promise<string>((resolve) => {
+                    (item.subject as any).getAsync((res: any) => {
+                        if (res.status === Office.AsyncResultStatus.Succeeded) {
+                            resolve(res.value || "Print View");
+                        } else {
+                            resolve("Print View");
+                        }
+                    });
+                });
+            } else if (item.subject && typeof item.subject === 'string') {
+                emailSubject = item.subject || "Print View";
+            }
+        } catch(e) {
+            console.warn('[Commands] Failed to get email subject', e);
+        }
 
         console.log('[Commands] renderPrintDashboard: Calling getAsync for body...');
         let text = await new Promise<string>((resolve, reject) => {
@@ -1074,18 +1155,18 @@ export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
                  console.warn('[Commands] item.body.getAsync is missing!');
                  return reject(new Error("item.body.getAsync is not available"));
             }
-            
+
             let callbackFired = false;
             const failsafe = setTimeout(() => {
                 if (!callbackFired) {
-                    console.error("[Commands] renderPrintDashboard: getAsync timed out! Outlook dropped the callback.");
+                    console.error("[Commands] renderPrintDashboard: getAsync timed out!");
                     callbackFired = true;
                     reject(new Error("getAsync Timed Out"));
                 }
             }, 7000);
 
             try {
-                // Get the raw HTML so that Word/Outlook formatting is preserved
+                // Get the raw HTML so that formatting is preserved
                 item.body.getAsync(Office.CoercionType.Html, (result) => {
                     if (callbackFired) return;
                     callbackFired = true;
@@ -1093,7 +1174,7 @@ export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
 
                     console.log(`[Commands] renderPrintDashboard: getAsync HTML completed with status: ${result.status}`);
                     if (result.status === Office.AsyncResultStatus.Succeeded) {
-                        resolve(result.value);
+                        resolve(result.value as any);
                     } else {
                         reject(result.error);
                     }
@@ -1117,24 +1198,169 @@ export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
         const uid = item.itemId ? item.itemId.replace(/[^a-zA-Z0-9]/g, '') : "draft" + Date.now();
         console.log(`[Commands] Using Print UID: ${uid}`);
 
+        // MITIGATION: Strip massive Base64 images before sending to LLM API to avoid token limits
+        const imageDictionary: Record<string, string> = {};
+        const images: { id: string, mimeType: string, base64: string }[] = [];
+        let imageCounter = 0;
+        
+        const getAlphabeticToken = (index: number): string => {
+            const charIndex = index % 26;
+            const cycle = Math.floor(index / 26);
+            const upper = String.fromCharCode(65 + charIndex);
+            const lower = String.fromCharCode(97 + charIndex);
+            
+            if (cycle === 0) return upper;
+            if (cycle === 1) return lower;
+            
+            let result = '';
+            const numPairs = Math.floor((cycle + 1) / 2);
+            for(let i=0; i<numPairs; i++) result += upper + lower;
+            return cycle % 2 === 0 ? result + upper : result;
+        };
+
+        // NEW: Resolve inline CID attachments (Office.js Compose Mode)
+        if (item.getAttachmentsAsync && item.getAttachmentContentAsync) {
+            try {
+                const attachments = await new Promise<Office.AttachmentDetails[]>((resolve, reject) => {
+                    item.getAttachmentsAsync((result) => {
+                        if (result.status === Office.AsyncResultStatus.Succeeded) {
+                            resolve(result.value as any);
+                        } else {
+                            reject(result.error);
+                        }
+                    });
+                });
+                
+                const inlineAttachments = attachments; // Iterate all, in case Outlook Web misflags isInline
+                for (const att of inlineAttachments) {
+                    try {
+                        const contentResult = await new Promise<any>((resolve, reject) => {
+                            item.getAttachmentContentAsync(att.id, (result) => {
+                                if (result.status === Office.AsyncResultStatus.Succeeded) {
+                                    resolve(result.value as any);
+                                } else {
+                                    reject(result.error);
+                                }
+                            });
+                        });
+                        
+                        if (contentResult.content) {
+                            const placeholderId = `NEXUS_IMG_${getAlphabeticToken(imageCounter)}`;
+                            
+                            let mimeType = 'image/png';
+                            if (att.name.toLowerCase().endsWith('.jpg') || att.name.toLowerCase().endsWith('.jpeg')) mimeType = 'image/jpeg';
+                            if (att.name.toLowerCase().endsWith('.svg')) mimeType = 'image/svg+xml';
+                            if (att.name.toLowerCase().endsWith('.gif')) mimeType = 'image/gif';
+
+                            imageDictionary[placeholderId] = `data:${mimeType};base64,${contentResult.content}`;
+                            images.push({
+                                id: placeholderId,
+                                mimeType: mimeType,
+                                base64: contentResult.content
+                            });
+                            imageCounter++;
+
+                            // Replace cid:name
+                            const escapedName = att.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                            const cidRegex = new RegExp(`src\\s*=\\s*["']cid:${escapedName}[^"']*["']`, 'gi');
+                            text = text.replace(cidRegex, `src="${placeholderId}"`);
+                            // Fallback for pasted images where CID != att.name
+                            text = text.replace(/src\s*=\s*["'](?:cid:|blob:)[^"']*["']/i, `src="${placeholderId}"`);
+
+                        }
+                    } catch (attErr) {
+                        console.warn(`[Commands] Failed to resolve inline attachment ${att.id}:`, attErr);
+                    }
+                }
+            } catch (attListErr) {
+                console.warn(`[Commands] Failed to retrieve attachments:`, attListErr);
+            }
+        }
+
+        let strippedText = text.replace(/src=["']data:image\/([^;]+);base64,([^"']+)["']/gi, (match, mime, base64data) => {
+            const placeholderId = `NEXUS_IMG_${getAlphabeticToken(imageCounter)}`;
+            imageDictionary[placeholderId] = `data:image/${mime};base64,${base64data}`;
+            
+            images.push({
+                id: placeholderId,
+                mimeType: `image/${mime}`,
+                base64: base64data
+            });
+            imageCounter++;
+            return `src="${placeholderId}"`;
+        });
+
+        console.log(`[Commands] Extracted ${imageCounter} base64 images to reduce payload size. Stripped length: ${strippedText.length}`);
+
+        let requiresHumanIntervention = false;
+
         try {
             console.log(`[Commands] renderPrintDashboard: Pre-processing text via ${origin}/api/print/prepare...`);
             const prepareRes = await fetch(`${origin}/api/print/prepare`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ html: text, uid: uid })
+                body: JSON.stringify({ html: strippedText, uid: uid, itemId: activeItemId, images: images })
             });
 
-            if (prepareRes.ok) {
-                const prepareData = await prepareRes.json();
-                if (prepareData.html) {
-                    text = prepareData.html;
-                    console.log(`[Commands] renderPrintDashboard: HTML prepared. New length: ${text.length}`);
-                }
+            if (!prepareRes.ok) {
+                const errData = await prepareRes.json().catch(() => ({}));
+                throw new Error(errData.error || `Backend preparation failed with HTTP status ${prepareRes.status}`);
             }
-        } catch (e) {
+
+            let prepareData = await prepareRes.json();
+
+            // 🟢 Polling Loop
+            if (prepareData.status === 'PROCESSING') {
+                    const jobId = prepareData.jobId;
+                    let attempts = 0;
+                    const maxAttempts = 60; // 5 minutes max
+                    let didComplete = false;
+                    
+                    while (attempts < maxAttempts) {
+                        await new Promise(resolve => setTimeout(resolve, 5000)); // Sleep 5s
+                        
+                        const pollRes = await fetch(`${origin}/api/drafts/status/${jobId}`);
+                        if (pollRes.ok) {
+                            const pollData = await pollRes.json();
+                            if (pollData.status === 'COMPLETED' || pollData.status === 'HUMAN_INTERVENTION_REQUIRED') {
+                                prepareData = pollData;
+                                didComplete = true;
+                                break;
+                            } else if (pollData.status === 'FAILED') {
+                                throw new Error(pollData.reason || 'Backend processing failed');
+                            }
+                        }
+                        attempts++;
+                    }
+
+                    if (!didComplete) {
+                        throw new Error("Due to high AI demand and quota limits, this formatting job is taking longer than 5 minutes. It has been securely queued on the server. Please close this window and try viewing the draft again later.");
+                    }
+                }
+
+                if (prepareData.status === 'EXHAUSTED_DELEGATE') {
+                    console.warn(`[Commands] ⚠️ AI Formatting aborted due to rate limit (Quota Exhausted). Falling back to offline extraction.`);
+                }
+                if (prepareData.status === 'HUMAN_INTERVENTION_REQUIRED') {
+                    requiresHumanIntervention = true;
+                }
+                if (prepareData.html) {
+                    strippedText = prepareData.html;
+                    console.log(`[Commands] renderPrintDashboard: HTML prepared. New stripped length: ${strippedText.length}`);
+                }
+        } catch (e: any) {
             console.error('[Commands] Prepare API error:', e);
+            await showNotification(event, "Print Preparation", e.message || "Failed to prepare print view.");
+            return;
         }
+
+        // Re-inject the massive Base64 images back into the HTML
+        Object.keys(imageDictionary).forEach(placeholder => {
+            const regex = new RegExp(placeholder, 'gi');
+            strippedText = strippedText.replace(regex, imageDictionary[placeholder]);
+        });
+        
+        text = strippedText;
 
         let finalDocText = "";
         let segments: any[] = [];
@@ -1206,7 +1432,9 @@ export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
                 
                 // Only select the topmost canonical iteration (Ours vs Theirs merge strategy)
                 if (rootNodes.length > 0) {
-                    finalDocHtml += rootNodes[0].innerHTML;
+                    rootNodes.forEach(node => {
+                        finalDocHtml += node.innerHTML;
+                    });
                 }
             } else {
                 console.warn('[Commands] No direct match for print view classes/attributes. Attempting fallback regex.');
@@ -1291,24 +1519,33 @@ export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
             finalDocText = text;
         }
 
+        
+        // Debug injection
+        try {
+            const imgMatch = text.match(/<img[^>]+src=["']([^"']+)["']/gi);
+            const imgMatchesStr = imgMatch ? imgMatch.map(m => m.replace(/</g, '&lt;')).join('<br/>') : 'none';
+            finalDocText += `<div style="border: 1px solid red; padding: 10px; margin-top: 20px;">
+                <strong>Debug Info:</strong><br/>
+                Images extracted: ${images.length}<br/>
+                Img tags in HTML: <br/>${imgMatchesStr}
+            </div>`;
+        } catch(e) {}
+
         let vizData: any = {
-            title: "Print View",
+            title: emailSubject,
             segments: segments,
-            documentText: finalDocText.trim()
+            documentText: finalDocText.trim(),
+            status: requiresHumanIntervention ? 'HUMAN_INTERVENTION_REQUIRED' : 'SUCCESS',
+            itemId: activeItemId, // Needed to resolve the item back
+            subject: item.subject
         };
         
         const firstChart = segments.find(s => s.type === 'chart');
         if (firstChart && firstChart.data) {
-            vizData = {
-                ...vizData,
-                ...firstChart.data
-            };
+            // Keep chart properties isolated within the segment.
+            // Do NOT merge firstChart.data into vizData to prevent chart titles from hijacking the document header.
         } else if (segments.length === 0) {
             console.warn('[Commands] No visualization found. Clean fallback.');
-            vizData = {
-                title: "Document Content",
-                documentText: finalDocText.trim()
-            };
         }
 
         const dataString = JSON.stringify(vizData);
@@ -1342,6 +1579,7 @@ export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
         }
         
         console.log(`[Commands] renderPrintDashboard: Opening printUrl: ${printUrl}`);
+        let interventionAction: string | null = null;
         if (Office.context.ui && Office.context.ui.displayDialogAsync) {
             await new Promise<void>((resolve) => {
                 Office.context.ui.displayDialogAsync(printUrl, { height: 90, width: 80, displayInIframe: true }, (asyncResult) => {
@@ -1356,8 +1594,91 @@ export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
                                 resolve();
                             }
                         });
-                        dialog.addEventHandler(Office.EventType.DialogMessageReceived, (arg: any) => {
+                        dialog.addEventHandler(Office.EventType.DialogMessageReceived, async (arg: any) => {
                             console.log(`[Commands] Dialog sent a message: ${arg.message}`);
+                            try {
+                                const msg = JSON.parse(arg.message);
+                                if (msg.action === 'INTERVENTION_REJECTED') {
+                                    interventionAction = 'REJECTED';
+                                    dialog.close();
+                                    try {
+                                        await showNotification(event, "Intervention", "🔄 Resuming Deep Thought with user feedback...");
+                                        
+                                        // Re-submit the task with resume flag and human feedback
+                                        const response = await fetch(`${origin}/api/print/prepare`, {
+                                            method: 'POST',
+                                            headers: { 'Content-Type': 'application/json' },
+                                            body: JSON.stringify({
+                                                itemId: msg.itemId,
+                                                subject: emailSubject,
+                                                resume: true,
+                                                feedback: msg.feedback
+                                                // 🛑 REMOVED: html: msg.html 
+                                            })
+                                        });
+
+                                        if (!response.ok) {
+                                            const errorData = await response.json().catch(() => ({}));
+                                            throw new Error(errorData.error || `Server returned status ${response.status}`);
+                                        }
+                                        
+                                        let result = await response.json();
+
+                                        // 🟢 Polling Loop for Resumption
+                                        if (result.status === 'PROCESSING') {
+                                            const jobId = result.jobId;
+                                            let attempts = 0;
+                                            const maxAttempts = 60; // 5 minutes max
+                                            let didComplete = false;
+                                            
+                                            while (attempts < maxAttempts) {
+                                                await new Promise(resolve => setTimeout(resolve, 5000)); // Sleep 5s
+                                                
+                                                const pollRes = await fetch(`${origin}/api/drafts/status/${jobId}`);
+                                                if (pollRes.ok) {
+                                                    const pollData = await pollRes.json();
+                                                    if (pollData.status === 'COMPLETED' || pollData.status === 'HUMAN_INTERVENTION_REQUIRED') {
+                                                        result = pollData;
+                                                        didComplete = true;
+                                                        break;
+                                                    } else if (pollData.status === 'FAILED') {
+                                                        throw new Error(pollData.reason || 'Backend processing failed');
+                                                    }
+                                                }
+                                                attempts++;
+                                            }
+
+                                            if (!didComplete) {
+                                                throw new Error("Due to high AI demand and quota limits, this formatting job is taking longer than 5 minutes. It has been securely queued on the server. Please close this window and try viewing the draft again later.");
+                                            }
+                                        }
+
+                                        if (result.printUrl || result.status === 'SUCCESS' || result.status === 'COMPLETED' || result.status === 'HUMAN_INTERVENTION_REQUIRED') {
+                                            await renderPrintDashboard(event);
+                                        }
+                                    } catch (err: any) {
+                                        console.error('[Commands] Continuation failed:', err);
+                                        await showNotification(event, "Intervention", err.message || "❌ Failed to resume processing.");
+                                    }
+                                    resolve();
+                                } else if (msg.action === 'INTERVENTION_APPROVED') {
+                                    interventionAction = 'APPROVED';
+                                    try {
+                                        const token = await getAccessToken();
+                                        const graph = new GraphService(token);
+                                        await graph.updateMessage(msg.itemId, {
+                                            categories: ['Nexus: Completed']
+                                        });
+                                        console.log('[Commands] Intervention approved. Dialog remains open for print view.');
+                                    } catch (err) {
+                                        console.error('[Commands] Graph update failed during approval:', err);
+                                    }
+                                    resolve();
+                                }
+                            } catch(e) {
+                                console.error('[Commands] Failed to process dialog message:', e);
+                                resolve();
+                            }
                         });
                     }
                 });
@@ -1366,8 +1687,10 @@ export async function renderPrintDashboard(event: Office.AddinCommands.Event) {
             window.open(printUrl, '_blank');
         }
         
-        console.log('[Commands] renderPrintDashboard: Calling final showNotification...');
-        await showNotification(event, "Print Dashboard", "✅ Dashboard ready.");
+        if (!interventionAction) {
+            console.log('[Commands] renderPrintDashboard: Calling final showNotification...');
+            await showNotification(event, "Print Dashboard", "✅ Dashboard ready.");
+        }
         console.log('[Commands] renderPrintDashboard: Finished successfully.');
     } catch (e: any) {
         console.error('[Commands] Error calling renderPrintDashboard:', e);
@@ -1452,7 +1775,7 @@ export async function launchSurveyAssistant(event: Office.AddinCommands.Event) {
                             const text = await new Promise<string>((resolve, reject) => {
                                 item.body.getAsync(Office.CoercionType.Text, (result) => {
                                     if (result.status === Office.AsyncResultStatus.Succeeded) {
-                                        resolve(result.value);
+                                        resolve(result.value as any);
                                     } else {
                                         reject(result.error);
                                     }
@@ -1498,6 +1821,60 @@ export async function launchSurveyAssistant(event: Office.AddinCommands.Event) {
 }
 
 // Register functions globally for Office.js
+
+export async function contextualizeSelectedItems(event: Office.AddinCommands.Event) {
+    console.log('[Commands] contextualizeSelectedItems triggered');
+    try {
+        if (!Office.context.mailbox.item) {
+            if (Office.context.mailbox.getSelectedItemsAsync) {
+                Office.context.mailbox.getSelectedItemsAsync(async (result) => {
+                    if (result.status === Office.AsyncResultStatus.Succeeded) {
+                        const items = result.value;
+                        const restIds = items.map(item => getRestId(item.itemId));
+                        console.log(`[Commands] Selected ${restIds.length} items for contextualization.`);
+                        
+                        await showNotification(event, "Contextualization", `Sending ${restIds.length} items to backend...`);
+                        
+                        const token = await getAccessToken();
+                        const response = await fetch(`${API_BASE_URL}/api/contextualize`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                            body: JSON.stringify({ itemIds: restIds })
+                        });
+                        
+                        if (response.ok) {
+                            await showNotification(event, "Success", `${restIds.length} items contextualized.`);
+                        } else {
+                            await showNotification(event, "Error", `Failed to contextualize items.`);
+                        }
+                    } else {
+                        await showNotification(event, "Error", `Could not get selected items.`);
+                    }
+                    event.completed();
+                });
+                return; // Wait for callback
+            } else {
+                throw new Error("getSelectedItemsAsync is not supported in this client.");
+            }
+        } else {
+            // Fallback for single item view
+            const restId = getRestId(Office.context.mailbox.item.itemId);
+            const token = await getAccessToken();
+            await showNotification(event, "Contextualization", `Sending 1 item to backend...`);
+            await fetch(`${API_BASE_URL}/api/contextualize`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+                body: JSON.stringify({ itemIds: [restId] })
+            });
+            await showNotification(event, "Success", `1 item contextualized.`);
+        }
+    } catch (e: any) {
+        console.error('[Commands] Error in contextualizeSelectedItems:', e);
+        await showNotification(event, "Error", `❌ Contextualization Failed: ${e.message || e}`);
+    }
+    event.completed();
+}
+
 Office.onReady(() => {
     Office.actions.associate('assimilateMicroIngestion', assimilateMicroIngestion);
     Office.actions.associate('syncStackExchange', syncStackExchange);
@@ -1508,6 +1885,7 @@ Office.onReady(() => {
     Office.actions.associate('runLazarusModernize', runLazarusModernize);
     Office.actions.associate('ingestProject', ingestProject);
     Office.actions.associate('launchSurveyAssistant', launchSurveyAssistant);
+    Office.actions.associate('contextualizeSelectedItems', contextualizeSelectedItems);
     Office.actions.associate('renderPrintDashboard', renderPrintDashboard);
 });
 
@@ -1521,4 +1899,5 @@ Office.onReady(() => {
 (window as any).runLazarusModernize = runLazarusModernize;
 (window as any).ingestProject = ingestProject;
 (window as any).launchSurveyAssistant = launchSurveyAssistant;
+(window as any).contextualizeSelectedItems = contextualizeSelectedItems;
 (window as any).renderPrintDashboard = renderPrintDashboard;

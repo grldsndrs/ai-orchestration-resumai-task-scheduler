@@ -1,7 +1,8 @@
 import { GraphUtility } from './graphUtility.js';
+import { backendDistributor } from './backendDistributor.js';
+
 import { marked } from 'marked';
 marked.use({ breaks: true, gfm: true });
-import { executeAiRequest } from './aiExecutor.js';
 import * as Dispatcher from './dispatcher.js';
 import { PhysicsCore } from './engine/physicsCore.js';
 import { BusHydrator } from './engine/busHydrator.js';
@@ -19,10 +20,14 @@ class SchedulerDaemon {
     }
 
     startPolling(bootstrapToken) {
+        this.activeBootstrapToken = bootstrapToken;
+        if (this.isRunning) {
+            console.log("[SchedulerDaemon] Already started. Skipping.");
+            return;
+        }
         if (this.pollingInterval) clearTimeout(this.pollingInterval);
         console.log("[SchedulerDaemon] Starting background polling for Scheduler...");
         
-        this.activeBootstrapToken = bootstrapToken;
         this.isRunning = true;
         
         const pollLoop = async () => {
@@ -31,21 +36,22 @@ class SchedulerDaemon {
                 const accessToken = await GraphUtility.getGraphToken(this.activeBootstrapToken);
                 if (accessToken === 'MOCK_TOKEN_AI_STUDIO_ONLY') {
                     this.isSandboxMode = true;
-                    this.pollingInterval = setTimeout(pollLoop, 60000);
+                    if (!this.isRunning) return; // check before scheduling
+                this.pollingInterval = setTimeout(pollLoop, 60000);
                     return;
                 }
                 
                 await this.processQueue(accessToken);
                 
+                if (!this.isRunning) return; // check before scheduling
                 this.pollingInterval = setTimeout(pollLoop, 900000); // Check every 15 minutes
             } catch (e) {
                 console.error("[SchedulerDaemon] Polling error:", e);
-                const isAuthError = e.message && (e.message.includes('401') || e.message.includes('InvalidAuthenticationToken') || e.message.includes('OBO_INCOMPATIBLE_MSA_TOKEN') || e.message.includes('IDX14100'));
+                const isAuthError = GraphUtility.isAuthError(e);
                 if (isAuthError) {
-                    console.error("[SchedulerDaemon] Circuit Breaker Tripped! Terminating poll loop due to unrecoverable Auth Error.");
-                    this.isRunning = false;
-                    return;
+                    console.error("[SchedulerDaemon] Auth Error caught. Logging and continuing to next tick.");
                 }
+                if (!this.isRunning) return; // check before scheduling
                 this.pollingInterval = setTimeout(pollLoop, 900000);
             }
         };
@@ -78,11 +84,28 @@ class SchedulerDaemon {
             let recoveredCount = 0;
             if (inProgressTasks.length > 0) {
                 const now = Date.now();
+                const THIRTY_MINUTES = 30 * 60 * 1000;
                 const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
                 for (const task of inProgressTasks) {
+                    let schemaExt = task.extensions?.find(e => e.extensionName === 'com.nexus.TaskExecutionSchema');
+                    let delegateType = 'UNKNOWN';
+                    if (schemaExt) {
+                        try {
+                            const parsedExt = typeof schemaExt.delegate === 'string' ? JSON.parse(schemaExt.delegate) : schemaExt.delegate;
+                            delegateType = parsedExt || (schemaExt.delegate);
+                        } catch(e) {
+                            delegateType = schemaExt.delegate;
+                        }
+                    }
+                    const isSystemTask = delegateType === 'SYSTEM';
+                    const isDelegated = task.categories?.includes('Nexus: Route M');
+
                     const modifiedTime = new Date(task.lastModifiedDateTime).getTime();
-                    if (now - modifiedTime > TWENTY_FOUR_HOURS) {
-                        console.log(`[SchedulerDaemon] Orphan Recovery: Reverting "${task.title}" to notStarted (idle > 24h).`);
+                    const idleTime = now - modifiedTime;
+                    
+                    if (!isDelegated && ((isSystemTask && idleTime > THIRTY_MINUTES) || (!isSystemTask && idleTime > TWENTY_FOUR_HOURS))) {
+                        const reason = isSystemTask ? "idle > 30m, timeout/interrupt" : "idle > 24h";
+                        console.log(`[SchedulerDaemon] Orphan Recovery: Reverting "${task.title}" to notStarted (${reason}).`);
                         await GraphUtility.updateTask(accessToken, listId, task.id, {
                             status: 'notStarted'
                         });
@@ -91,13 +114,31 @@ class SchedulerDaemon {
                     }
                 }
             }
+
+            // --- AI QUOTA RECOVERY SWEEPER ---
+            const currentQuotas = Dispatcher.getQuotas();
+            const areRoutesRecovered = (currentQuotas.A > 0 || currentQuotas.B > 0 || currentQuotas.C > 0 || currentQuotas.D > 0);
+            if (areRoutesRecovered) {
+                const delegatedTasks = inProgressTasks.filter(t => t.categories?.includes('Nexus: Route M'));
+                for (const task of delegatedTasks) {
+                    console.log(`[SchedulerDaemon] AI Quota Recovery: Reverting delegated task "${task.title}" to notStarted for background retry.`);
+                    const newCategories = task.categories.filter(c => c !== 'Nexus: Route M' && !c.startsWith('Persona:'));
+                    await GraphUtility.updateTask(accessToken, listId, task.id, {
+                        status: 'notStarted',
+                        categories: newCategories
+                    });
+                    task.status = 'notStarted';
+                    recoveredCount++;
+                }
+            }
+
             if (recoveredCount > 0) {
-                console.log(`[SchedulerDaemon] Recovered ${recoveredCount} orphaned task(s).`);
+                console.log(`[SchedulerDaemon] Recovered ${recoveredCount} orphaned or delegated task(s).`);
             }
             // -------------------------------
 
-            // Process all active tasks that aren't completed
-            let pendingTasks = tasks.filter(t => t.status !== 'completed');
+            // Process all active tasks that aren't completed and aren't delegated
+            let pendingTasks = tasks.filter(t => t.status !== 'completed' && !t.categories?.includes('Nexus: Route M'));
             
             if (pendingTasks.length === 0) {
                 console.log("[SchedulerDaemon] Queue empty. No tasks to schedule or route.");
@@ -130,7 +171,7 @@ class SchedulerDaemon {
                             }
                         };
                         
-                        const response = await executeAiRequest(envelope);
+                        const response = await backendDistributor.enqueue(envelope);
                         if (response.status === 'SUCCESS' && response.result && response.result.text) {
                             let parsed;
                             try {
@@ -202,7 +243,7 @@ class SchedulerDaemon {
                                 break;
                             }
                         } catch (depErr) {
-                            const isAuthError = depErr.message && (depErr.message.includes('401') || depErr.message.includes('InvalidAuthenticationToken') || depErr.message.includes('OBO_INCOMPATIBLE_MSA_TOKEN') || depErr.message.includes('IDX14100'));
+                            const isAuthError = GraphUtility.isAuthError(depErr);
                             if (isAuthError) throw depErr;
                             // If we can't fetch it, assume it's gone/completed/deleted
                             console.warn(`[SchedulerDaemon] Dependency ${depId} for task "${task.title}" could not be fetched. Assuming satisfied/deleted.`);
@@ -221,7 +262,7 @@ class SchedulerDaemon {
                                  const userEmail = userProfile.mail || userProfile.userPrincipalName;
                                  await GraphUtility.sendMail(accessToken, userEmail, `Nexus Unblocked: ${task.title}`, `<p>Your task <strong>${task.title}</strong> is now unblocked and ready for your attention.</p>`);
                              } catch (mailErr) {
-                                 const isAuthError = mailErr.message && (mailErr.message.includes('401') || mailErr.message.includes('InvalidAuthenticationToken') || mailErr.message.includes('OBO_INCOMPATIBLE_MSA_TOKEN') || mailErr.message.includes('IDX14100'));
+                                 const isAuthError = GraphUtility.isAuthError(mailErr);
                                  if (isAuthError) throw mailErr;
                                  console.warn(`[SchedulerDaemon] Failed to send unblock notification for task "${task.title}": ${mailErr.message}`);
                              }
@@ -260,10 +301,10 @@ class SchedulerDaemon {
                     // async spin up processing
                     workerService.processItem(accessToken, aiTask, 'task', null, false, false, true).catch(err => {
                         console.error(`[SchedulerDaemon] AI execution failed for task "${aiTask.title}":`, err);
-                        const isAuthError = err.message && (err.message.includes('401') || err.message.includes('InvalidAuthenticationToken') || err.message.includes('OBO_INCOMPATIBLE_MSA_TOKEN') || err.message.includes('IDX14100'));
+                        const isAuthError = GraphUtility.isAuthError(err);
                         if (isAuthError) {
                             console.error("[SchedulerDaemon] Circuit Breaker Tripped! Terminating poll loop due to unrecoverable Auth Error in async dispatch.");
-                            this.stopPolling();
+                            
                         }
                     });
                 }
@@ -345,6 +386,17 @@ class SchedulerDaemon {
                     const schema = allSchemas[humanTask.id]?.schema || {};
                     let durationMinutes = schema.estimatedTime || 60;
                     
+                    let eventTitleToSchedule = humanTask.title;
+                    if (humanTask.checklistItems && humanTask.checklistItems.length > 0) {
+                        const activeItem = humanTask.checklistItems.find(c => !c.isChecked);
+                        if (activeItem) {
+                            eventTitleToSchedule = `${humanTask.title} - ${activeItem.displayName}`;
+                        } else {
+                            console.log(`[SchedulerDaemon] All checklist items complete for "${humanTask.title}". Skipping schedule.`);
+                            continue;
+                        }
+                    }
+
                     const taskCategories = humanTask.categories || [];
                     if (taskCategories.length === 0) {
                         console.log(`[SchedulerDaemon] Human Task "${humanTask.title}" skipped: It has no assigned Categories (no Focus). Remaining idle.`);
@@ -438,7 +490,7 @@ class SchedulerDaemon {
                     `;
 
                     const eventPayload = {
-                        subject: `[Nexus Focus] ${humanTask.title}`,
+                        subject: eventTitleToSchedule,
                         body: { contentType: "html", content: eventBodyHtml },
                         start: { dateTime: targetStartTimeStr, timeZone: scheduledTimeZone },
                         end: { dateTime: targetEndTimeStr, timeZone: scheduledTimeZone },

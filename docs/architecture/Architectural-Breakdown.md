@@ -28,7 +28,7 @@ The `Distributor` serves as the system's central nervous system—conceptually p
 ### Semantic Classifier & Routing
 
 - **Intent Resolution:** Intercepts tasks and determines if they can be handled by lightweight heuristics.
-- **Failover / Escalation:** Dynamically shifts traffic along tiered architectural routes (e.g., Tier 1: Gemini Pro/Flash vs. Tier 2: GitHub Models REST) based on confidence thresholds and quota ceilings.
+- **Failover / Escalation:** Dynamically shifts traffic along tiered architectural routes (e.g., Tier 1: Gemini Pro/Flash vs. Tier 2: Foundry Models REST) based on confidence thresholds and quota ceilings.
 
 ### Knowledge Layer (Unified RAG & Ingestion)
 
@@ -103,7 +103,7 @@ The architecture utilizes standardized Multi-Agent Patterns but injects crucial 
 **Implementation:** Implements a dynamic failover matrix.
 
 - **Tier 1:** Routes high volume RAG processing requests to Gemini free-tier limits.
-- **Tier 2 (Route C):** Routes highly complex, logic-heavy planning requests to Azure `gpt-4o` integrations utilizing GitHub Models Direct REST calls.
+- **Tier 2 (Route C):** Routes highly complex, logic-heavy planning requests to Azure `gpt-4o` integrations utilizing Foundry Models Direct REST calls.
   This tiered hierarchy allows for granular quota preservation—saving heavy GPU resources for localized logic validation and reserving cost-effective models for large document indexing.
 
 ### Pattern 3: The Application Physics Engine (Scheduler)
@@ -113,6 +113,7 @@ The architecture utilizes standardized Multi-Agent Patterns but injects crucial 
 - **AI-Driven Dimensional Extraction:** Tasks are analyzed to extract physical properties—**Voltage** (Priority), **Amperage** (Duration including a 20% Pessimistic Buffer for context switching), and **Gravity** (Time of Day preferences directing where tasks 'settle').
 - **The Breather Protocol:** The engine inherently refuses dense, back-to-back packaging. Once contiguous null chunks are secured for a task, it intentionally burns a `[[BREATHER]]` slot immediately afterward, enforcing a physiological cooldown period before the next task can be allocated.
 - **Bus Abstraction:** Transactions are calculated on a one-dimensional array of chunks via constraint solvers, committing state changes using a versioned and transactional approach (`saveBusWithRetry`).
+- **Orphan Recovery Sweeper:** Stalled tasks (e.g. from session interruptions or execution timeouts) are intelligently reclaimed. The `schedulerDaemon` sweeps `inProgress` tasks: those delegated to AI (`SYSTEM` schema) are abandoned and requeued after 30 minutes of idle time. Human tasks are granted a standard 24-hour grace period before being reset to `notStarted`, ensuring pipeline continuity without needing human intervention to unstick AI queues.
 
 ### Pattern 4: Layered Integration (Onion Architecture) with Strict Process Segregation
 

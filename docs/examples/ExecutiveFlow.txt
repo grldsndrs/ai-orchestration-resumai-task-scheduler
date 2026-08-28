@@ -1,0 +1,41 @@
+Here is the comprehensive blueprint and atomic, step-by-step action plan to transition the system to the Dynamic Task Execution & Orchestration Architecture.
+The Blueprint: Dynamic Task Execution & Orchestration
+The Philosophy: Tasks are dynamic entities. We are abandoning the concept of strict, static "execution ownership" assigned at birth. Instead, all tasks reside in the Outlook Tasks list and are subjected to a continuous, 15-minute evaluation cycle. This cycle determines their current constraints, resolves dependencies, and dynamically dispatches them to either AI workers (for immediate headless execution) or the human Calendar (strictly for blocks of required human space-time).
+1. Schema & Persistence: The Open Extension Strategy
+To protect the system from human interference (e.g., editing the task body) and to enable fast, quota-free evaluations, all execution state and dependency graphs will be stored using Microsoft Graph Open Extensions.
+Extension Name: com.nexus.TaskExecutionSchema
+Schema Properties:
+executionAuthority: ["AI", "HUMAN", "UN-EVALUATED"]
+status: "BLOCKED" | "READY" | "IN_PROGRESS" | "COMPLETED"
+dependencies: [taskId1, taskId2] (Successors / Predecessors)
+epicId: "Parent Task or Epic ID"
+estimatedTime: Minutes (for calendar scheduling)
+2. The 15-Minute Master Pulse (The Daemon)
+The schedulerDaemon.js will be modified to run its core pulse every 15 minutes to precisely match the smallest block of the time-blocking bus.
+The Sweep: It retrieves the entire active task pool from the primary Task folder.
+Legacy Triage & Intake: During the sweep, any task discovered without the com.nexus.TaskExecutionSchema open extension is immediately flagged as a "Legacy Task". It is passed to a low-tier AI (Route D or E) to backfill the extension, establish its dependencies, and align it with the new architecture.
+3. The "Bird's Eye View" Orchestrator
+Before acting on individual tasks, the daemon acquires a holistic view of the entire task graph.
+Topology Resolution: The system maps out the Epics and their atomic children.
+Dependency Resolution: It checks if blocked tasks have had their predecessors completed.
+Strategic Repath: If a blockage clears, or a new high-priority issue emerges, the orchestrator patches the Open Extensions across the graph (e.g., removing a "hold" status and flipping a task's status to "READY").
+4. Actioning & Strict Segregation
+Once the landscape is updated and the schemas are patched, the system executes:
+AI Action Queue: Tasks marked "READY" and "AI" are immediately dispatched to workerService.js to be assigned to the appropriate Persona for background execution. Upon completion, the AI updates the task to "COMPLETED" and notifies the human (leaving a comment/attachment).
+Human Action Queue: Tasks marked "READY" and "HUMAN" are handed to the Calendar system.
+Strict Boundary Constraints: Calendar entries represent exclusive human time. If a larger objective requires both AI work and Human work, it is decomposed during the Triage phase into sequential, independent atomic tasks. The AI does its piece in the background, and only the human piece is scheduled on the calendar.
+Step-by-Step Action Plan (Execution Strategy)
+When the freeze is lifted, the following sequence will be executed atomically to prevent desynchronization:
+Phase 1: Foundation (Graph Schema & Utilities)
+Update graphUtility.js (Open Extensions): Implement getTaskWithSchema(), setTaskSchema(), and patchTaskSchema() to seamlessly read and write the com.nexus.TaskExecutionSchema extension using the Graph API.
+Update graphUtility.js (Task Sweeping): Update the getTasks() function to target the global "Tasks" folder directly (not just specific To-Do lists) and expand the query to retrieve the new open extension payload ($expand=extensions($filter=id eq 'com.nexus.TaskExecutionSchema')).
+Phase 2: Legacy Triage & Intake
+3. Create prompts.js Schema Extractor: Create a fast AI prompt (LEGACY_TASK_TRIAGE) designed to read a raw, unformatted task (or legacy task) and return a strict JSON output matching the new TaskExecutionSchema.
+4. Implement Intake Logic: In schedulerDaemon.js, add the pre-flight routine. If tasks lack the schema extension in the 15-minute sweep, dispatch them to Route D/E via aiExecutor.js, parse the result, and save the extension locally/remotely before proceeding.
+Phase 3: The Bird's Eye View & Dependency Graph
+5. Build the Topography Mapper: In schedulerDaemon.js, add a function resolveDependencies(allTasks). This iterates through the schemas, finds tasks marked BLOCKED, and checks if their predecessor IDs are marked COMPLETED.
+6. Apply Strategic Repath: If a predecessor is verified as done, update the schema of the successor to READY. If a human task was unblocked by an AI completion, trigger a notification ping (via an email draft or task note) alerting the user.
+Phase 4: Segregated Execution Routing
+7. AI Dispatcher Logic: Inside the daemon loop, extract all tasks where status === 'READY' and executionAuthority === 'AI'. Ship them asynchronously to workerService.js for persona resolution and execution.
+8. Human Calendar Routing: Extract all tasks where status === 'READY' and executionAuthority === 'HUMAN'. Pass this specific array to the existing capacityEngine.js / Time-Blocking logic to be slotted onto the Microsoft Calendar as dedicated human focus blocks.
+9. Align to the Bus: Ensure setInterval in schedulerDaemon.js fires exactly every 900,000ms (15 minutes).

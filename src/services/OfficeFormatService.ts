@@ -41,6 +41,33 @@ export class OfficeFormatService {
      * Inserts an inline picture (base64) at the given location.
      */
     public static async insertInlinePictureFromBase64(base64Image: string, location: "Replace" | "Start" | "End" | "Before" | "After" = "After"): Promise<void> {
+        // Outlook Mailbox API approach (mandated by cross-runtime inline image protocol constraints)
+        if (typeof Office !== 'undefined' && Office.context && Office.context.mailbox && Office.context.mailbox.item) {
+            return new Promise((resolve, reject) => {
+                const item = Office.context.mailbox.item;
+                if (!item) {
+                    return reject(new Error("Mailbox item is undefined."));
+                }
+                const base64Raw = base64Image.includes(',') ? base64Image.split(',')[1] : base64Image;
+                const filename = `nexus_viz_${Date.now()}.png`;
+
+                item.addFileAttachmentFromBase64Async(base64Raw, filename, { isInline: true }, (attachResult) => {
+                    if (attachResult.status === Office.AsyncResultStatus.Failed) {
+                        return reject(new Error("Failed to attach image: " + attachResult.error.message));
+                    }
+                    
+                    const imgTag = `<img src="cid:${filename}" alt="Data Science Visualization" />`;
+                    item.body.setSelectedDataAsync(imgTag, { coercionType: Office.CoercionType.Html }, (setResult) => {
+                        if (setResult.status === Office.AsyncResultStatus.Failed) {
+                            return reject(new Error("Failed to insert image HTML: " + setResult.error.message));
+                        }
+                        resolve();
+                    });
+                });
+            });
+        }
+
+        // Fallback to Word API if not in Outlook (e.g. Word Add-in context)
         return this.runInWord(async (context: any) => {
             const currentSelection = context.document.getSelection();
             // Ensure any Data URI prefix (data:image/png;base64,) is trimmed

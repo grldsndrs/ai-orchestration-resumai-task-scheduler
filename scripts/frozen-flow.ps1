@@ -1,3 +1,5 @@
+# frozen-flow.ps1
+# Encapsulates the "Frozen Flow" git merge logic and Azure DevOps deployment.
 # Designed to be dot-sourced. Do not modify.
 
 # Initialize Global State safely for StrictMode
@@ -40,10 +42,16 @@ function Global:Execute-Frozen-Flow {
             git remote add ai-studio $remoteUrl
         }
         
-        Write-Host "Fetching latest from GitHub..." -ForegroundColor Cyan
+	Write-Host "Fetching latest from GitHub..." -ForegroundColor Cyan
         git fetch ai-studio main --prune
-        
-        if (git branch --list ai-import) { git branch -D ai-import }
+
+        # Safely switch away from 'ai-import' if currently checked out before deleting/recreating it
+        $currentBranch = (git branch --show-current).Trim()
+        if ($currentBranch -eq "ai-import") {
+            Write-Host "⚠️ Currently checked out on 'ai-import'. Switching to 'dev' prior to branch reset..." -ForegroundColor Yellow
+            git checkout dev -f
+        }
+        if (git branch --list ai-import) {git branch -D ai-import}
         git checkout -b ai-import ai-studio/main
         
         node scripts/apply-fixes.js
@@ -67,13 +75,16 @@ function Global:Execute-Frozen-Flow {
             }
         }
         
-        git add .gitattributes index.html public/assets
+# Stage and commit ALL remaining modified/created files.
+        git add -A
+        $dirtyStatus = git status --porcelain
+        if ($dirtyStatus) {
+            Write-Host "⚠️ Staging and committing all remaining working tree changes prior to branch switch..." -ForegroundColor Yellow
+            git commit -am "$commitMsg"
+        }
 
-        git status --porcelain
-        git commit -m "$commitMsg"
-        
         git fetch origin --prune
-        git checkout dev
+        git checkout dev -f
 
         # Perform the merge - using --allow-unrelated-histories and -X theirs to resolve initial history mismatch
         Write-Host "Merging changes into dev (allowing unrelated histories)..." -ForegroundColor Cyan
@@ -98,7 +109,7 @@ function Global:Execute-Frozen-Flow {
         
         # Detect changes from the merge
         $mergeChanges = @(git diff --name-only ORIG_HEAD HEAD)
-        if ($mergeChanges.Count -gt 0) {
+        if (@($mergeChanges).Count -gt 0) {
             Write-Host "`n[GIT PULL] Changes detected from remote." -ForegroundColor Cyan
             $userMsg = Read-Host ">> Enter Commit Message for these changes (or press Enter to keep '$commitMsg')"
             if (-not [string]::IsNullOrWhiteSpace($userMsg)) {
@@ -107,6 +118,35 @@ function Global:Execute-Frozen-Flow {
             }
         }
         
+        # === AUTOMATED BUILD TRIGGER ===
+        $buildImpactingFiles = @($mergeChanges | Where-Object { 
+            $_ -like "src/*" -or 
+            $_ -eq "package.json" -or 
+            $_ -eq "index.html" -or 
+            $_ -eq "vite.config.ts" -or
+            $_ -eq "tailwind.config.js"
+        })
+
+        if ($buildImpactingFiles.Count -gt 0) {
+            Write-Host "----------------------------------------"
+            Write-Host "🛠️  BUILD-IMPACTING CHANGES DETECTED ($($buildImpactingFiles.Count) files)" -ForegroundColor Cyan
+            Write-Host "   Triggering local build: npm run build..." -ForegroundColor Gray
+            
+            # Execute the build
+            npm run build
+            
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "✅ Build Successful. Updating Hot Patch List with 'dist/'..." -ForegroundColor Green
+                # Ensure the dist folder is included in the hot patch
+                if (-not (Get-Variable -Name "HotPatchList" -Scope Global -ErrorAction SilentlyContinue)) { $Global:HotPatchList = @() }
+                if ($Global:HotPatchList -notcontains "dist") {
+                    $Global:HotPatchList += "dist"
+                }
+            } else {
+                Write-Host "❌ Build Failed (exit code $LASTEXITCODE). Check your local environment." -ForegroundColor Red
+            }
+        }
+
         # === HOT PATCH DETECTION ===
         Write-Host "----------------------------------------"
         Write-Host "🔍 SCANNING FOR HOT PATCH CHANGES..." -ForegroundColor Cyan
@@ -128,7 +168,7 @@ function Global:Execute-Frozen-Flow {
                 $gitChanges = @($rawDiff | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
             }
             
-            Write-Host "   Found $($gitChanges.Count) changed files." -ForegroundColor Gray
+            Write-Host "   Found $(@($gitChanges).Count) changed files." -ForegroundColor Gray
             
             foreach ($file in $gitChanges) {
                 if (-not (Get-Variable -Name "HotPatchList" -Scope Global -ErrorAction SilentlyContinue)) { $Global:HotPatchList = @() }
@@ -183,18 +223,35 @@ function Global:Execute-Frozen-Flow {
 
         if (@($Global:HotPatchList).Count -gt 0) {
             Write-Host "----------------------------------------"
-            Write-Host "🔥 HOT PATCH: Files modified for hot patch:" -ForegroundColor Magenta
+            Write-Host "🔥 HOT PATCH: Updating deploy.zip..." -ForegroundColor Magenta
 
             $filesToZip = @($Global:HotPatchList | Where-Object { 
                 $_ -notmatch "^\.git" -and 
                 $_ -notmatch "^node_modules" -and 
+                $_ -ne "deploy.zip" -and
                 (Test-Path $_)
             })
 
-            if ($filesToZip.Count -gt 0) {
+            if (@($filesToZip).Count -gt 0) {
+                if (-not (Get-Command "zip" -ErrorAction SilentlyContinue)) {
+                    $gitZip = "C:\Program Files\Git\usr\bin\zip.exe"
+                    if (Test-Path $gitZip) {
+                        $env:PATH += ";C:\Program Files\Git\usr\bin"
+                    }
+                }
+
                 $fileString = $filesToZip -join " "
-                Write-Host "   Tracked changes: $fileString" -ForegroundColor Gray
-                Write-Host "ℹ️  Note: Local zip hot patching is disabled because Azure DevOps pipeline handles the build and zip creation." -ForegroundColor Cyan
+                Write-Host "   Updating: $fileString" -ForegroundColor Gray
+                
+                cmd /c "zip -ur deploy.zip $fileString"
+                
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Host "✅ Hot Patch Successful." -ForegroundColor Green
+                } elseif ($LASTEXITCODE -eq 12) {
+                    Write-Host "ℹ️ No changes to update in deploy.zip." -ForegroundColor Cyan
+                } else {
+                    Write-Host "⚠️ Hot Patch Failed (zip -u exit code $LASTEXITCODE). Rebuilding might be required." -ForegroundColor Yellow
+                }
             }
             $Global:HotPatchList = @()
         }

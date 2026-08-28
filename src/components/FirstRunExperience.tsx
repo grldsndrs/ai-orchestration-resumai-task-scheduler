@@ -22,9 +22,9 @@ export const FirstRunExperience: React.FC<Props> = ({ onComplete }) => {
 
   const slides = [
     {
-      title: "Contextual Intelligence",
-      subtitle: "Dynamic UI & Detection",
-      desc: "The Add-in adapts to your Outlook context. When reading emails, it detects Job Opportunities and generates JAM Drafts. In Calendar view, it tracks Foci and Atomic Tasks. When composing, it provides a Persona Command Hub for tailored responses.",
+      title: "Contextual Intelligence & Streaming",
+      subtitle: "Dynamic UI & Pipeline Optimization",
+      desc: "The Add-in adapts to your Outlook context. When reading emails, it detects Opportunities and streams large attachments via a new 3-Phase Pipeline (avoiding memory limits with HAPI zip fallbacks). In Calendar view, tasks without an active Focus queue natively in Outlook (via Due Dates) without throwing errors.",
       icon: (
         <ShieldCheck size={48} className="text-indigo-400" strokeWidth={1.5} />
       ),

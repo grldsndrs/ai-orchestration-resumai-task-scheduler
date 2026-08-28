@@ -1,0 +1,16 @@
+# AGvMP Policy Schema
+policies:
+  - id: GOV_STRICT_DELEGATION
+    description: "Ensure tasks are delegated to specific personas, preventing OperationsGovernor from doing domain-specific work."
+    rules:
+      - condition: "task_type == 'structural_generation'"
+        action: "delegate_to"
+        target: "Architect"
+      - condition: "task_type == 'public_relations'"
+        action: "delegate_to"
+        target: "PR"
+  - id: GOV_STATE_AWARENESS
+    description: "Force state observation before claiming success."
+    rules:
+      - condition: "state_checked == false"
+        action: "block_completion"

@@ -123,7 +123,8 @@ export class RoutingService {
             const token = localStorage.getItem(this.STORAGE_KEY_PREFIX + 'microsoft_token');
             if (token) {
                 const response = await fetch('https://graph.microsoft.com/v1.0/me/messages?$top=20&$select=id,subject,bodyPreview,categories,lastModifiedDateTime', {
-                    headers: { 'Authorization': `Bearer ${token}` }
+                    headers: { 'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"' }
                 });
                 if (response.ok) {
                     const data = await response.json();
@@ -184,16 +185,26 @@ export class RoutingService {
                     const data = await response.json();
                     if (data.status === 'SUCCESS') {
                         // Map To Do tasks to TaskItem format
-                        return data.data.map((task: any) => ({
-                            id: task.id,
-                            entryID: task.id,
-                            type: 'TaskItem',
-                            subject: task.title,
-                            body: task.body?.content || '',
-                            categories: task.categories || [],
-                            status: task.status === 'completed' ? 'Complete' : 'NotStarted',
-                            lastModificationTime: task.lastModifiedDateTime
-                        }));
+                        return data.data.map((task: any) => {
+                            let conversationId = undefined;
+                            if (task.extensions && task.extensions.length > 0) {
+                                const lineageExt = task.extensions.find((e: any) => e.extensionName === 'com.nexus.lineage' || e.id === 'com.nexus.lineage');
+                                if (lineageExt && lineageExt.conversationId) {
+                                    conversationId = lineageExt.conversationId;
+                                }
+                            }
+                            return {
+                                id: task.id,
+                                entryID: task.id,
+                                type: 'TaskItem',
+                                subject: task.title,
+                                body: task.body?.content || '',
+                                categories: task.categories || [],
+                                status: task.status === 'completed' ? 'Complete' : 'NotStarted',
+                                lastModificationTime: task.lastModifiedDateTime,
+                                conversationId: conversationId
+                            };
+                        });
                     }
                 } else {
                     console.warn(`[RoutingService] /api/tasks/pending returned ${response.status}`);
@@ -314,7 +325,7 @@ export class RoutingService {
                                     Office.context.roamingSettings.set('nexus_microsoft_token', event.data.token);
                                     Office.context.roamingSettings.saveAsync();
                                 }
-                            } catch (e) {}
+                            } catch (e) { console.warn("[RoutingService] Ignored error:", e); }
                             
                             resolve(event.data.token);
                         }
@@ -334,7 +345,7 @@ export class RoutingService {
                                     Office.context.roamingSettings.set('nexus_microsoft_token', token);
                                     Office.context.roamingSettings.saveAsync();
                                 }
-                            } catch (e) {}
+                            } catch (e) { console.warn("[RoutingService] Ignored error:", e); }
                             
                             resolve(token);
                         }
@@ -409,12 +420,12 @@ export class RoutingService {
         this.persist();
     }
 
-    public static async createAdoHierarchy(hierarchy: any): Promise<any> {
+    public static async createAdoHierarchy(hierarchy: any, nexusLinkId?: string): Promise<any> {
         try {
             const response = await fetch('/api/ado/hierarchy', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ hierarchy })
+                body: JSON.stringify({ hierarchy, nexusLinkId })
             });
             
             if (!response.ok) {
@@ -635,7 +646,7 @@ ${strategy.emailStructure.closingAsk}
                  return `[SYSTEM: Backend Vector Store Connected.]\n\n--- BACKEND KNOWLEDGE BASE ---\n${backendContext}\n\n--- LOCAL ARTIFACTS ---\n${localArtifacts || 'None'}`;
             }
         } catch (e) {
-            console.warn("Backend not reachable for RAG context, falling back to local storage.");
+            console.warn("Backend not reachable for RAG context, falling back to local storage.", e);
         }
 
         // Fallback to local storage
@@ -717,7 +728,8 @@ ${FORMAT_CAPABILITIES_PROMPT}
             
             // First, get the Focus Canvas Calendar ID
             const getRes = await fetch(`https://graph.microsoft.com/v1.0/me/calendars?$filter=name eq 'Focus Canvas'`, {
-                headers: { 'Authorization': `Bearer ${token}` }
+                headers: { 'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"' }
             });
             if (!getRes.ok) return [];
             
@@ -733,7 +745,8 @@ ${FORMAT_CAPABILITIES_PROMPT}
             const end = `${endDate.toISOString().split('T')[0]}T23:59:59`;
             
             const res = await fetch(`https://graph.microsoft.com/v1.0/me/calendars/${focusCanvasId}/calendarView?startDateTime=${start}&endDateTime=${end}&$select=id,subject,start,end,isAllDay,categories&$expand=singleValueExtendedProperties($filter=id eq 'String {00020329-0000-0000-C000-000000000046} Name Nexus.Focus.Category')`, {
-                headers: { 'Authorization': `Bearer ${token}` }
+                headers: { 'Authorization': `Bearer ${token}`,
+'Prefer': 'IdType="ImmutableId"' }
             });
             
             if (res.ok) {

@@ -13,6 +13,12 @@ export default function ApplicationHub() {
   const navigate = useNavigate();
   const { msaJobDesc, setMsaJobDesc, setForensicsJSON, status, setStatus } = useJobFlow();
   
+  React.useEffect(() => {
+    if (status === 'loading') {
+      setStatus('idle');
+    }
+  }, []);
+
   // Drag and Drop Ingestion State
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -131,14 +137,16 @@ export default function ApplicationHub() {
             onDrop={handleDrop}
           >
             {uploadStatus === 'uploading' ? (
-              <Loader2 className="animate-spin text-blue-400" size={32} />
+              <div className="flex flex-col items-center justify-center h-full">
+                <Loader2 className="animate-spin text-blue-400" size={32} />
+              </div>
             ) : uploadStatus === 'success' ? (
-              <div className="flex flex-col items-center text-emerald-400">
+              <div className="flex flex-col items-center text-emerald-400 justify-center h-full">
                 <CheckCircle size={32} className="mb-2" />
                 <span className="font-medium">File ingested successfully</span>
               </div>
             ) : (
-              <>
+              <div className="flex flex-col items-center justify-center w-full">
                 <div className="w-16 h-16 rounded-full bg-slate-800 flex items-center justify-center mb-4 text-slate-400">
                   <Upload size={24} />
                 </div>
@@ -159,7 +167,7 @@ export default function ApplicationHub() {
                 >
                   Browse Files
                 </button>
-              </>
+              </div>
             )}
           </div>
 
@@ -179,7 +187,9 @@ export default function ApplicationHub() {
               disabled={!msaJobDesc || status === 'loading'}
               className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 disabled:opacity-50 disabled:hover:bg-blue-600 transition-colors font-medium shadow-lg shadow-blue-900/20 flex items-center gap-2"
             >
-              {status === 'loading' ? <Loader2 className="animate-spin" size={16} /> : <Zap size={16} />}
+              <span className="flex items-center justify-center w-4 h-4">
+                {status === 'loading' ? <Loader2 className="animate-spin" size={16} /> : <Zap size={16} />}
+              </span>
               Launch Forensics
             </button>
           </div>

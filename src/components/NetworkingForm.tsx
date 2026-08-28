@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { AIFeatureMan } from '../services/AIFeatureMan';
 import { marked } from 'marked';
+import { useJobFlow } from '../contexts/JobFlowContext';
 
 function cn(...inputs: (string | undefined | null | false)[]) {
     return twMerge(clsx(inputs));
@@ -16,14 +17,16 @@ interface NetworkingFormProps {
 }
 
 export default function NetworkingForm({ itemId, subject, body }: NetworkingFormProps) {
+    const { msaJobDesc, forensicsJSON } = useJobFlow();
     const [actionType, setActionType] = useState<'invite_someone' | 'handle_invite' | 'field_response'>(() => (localStorage.getItem('net_actionType') as any) || 'handle_invite');
     const [targetProfile, setTargetProfile] = useState(() => localStorage.getItem('net_targetProfile') || '');
     const [userContext, setUserContext] = useState(() => localStorage.getItem('net_userContext') || '');
     const [isProcessing, setIsProcessing] = useState(false);
     const [forensics, setForensics] = useState<any>(() => JSON.parse(localStorage.getItem('net_forensics') || 'null'));
     const [result, setResult] = useState<any>(() => JSON.parse(localStorage.getItem('net_result') || 'null')); // SpinResult
-    const [copied, setCopied] = useState(false);
+    const [copiedId, setCopiedId] = useState<string | null>(null);
     const [foundUrl, setFoundUrl] = useState<string | null>(() => localStorage.getItem('net_foundUrl') || null);
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
     React.useEffect(() => { localStorage.setItem('net_actionType', actionType); }, [actionType]);
     React.useEffect(() => { localStorage.setItem('net_targetProfile', targetProfile); }, [targetProfile]);
@@ -40,9 +43,9 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
             if (urlMatch && urlMatch[0]) {
                 const url = urlMatch[0];
                 setFoundUrl(url);
-                setTargetProfile(body.substring(0, 1500));
+                setTargetProfile(body);
             } else {
-                setTargetProfile(body.substring(0, 1500));
+                setTargetProfile(body);
             }
         }
     }, [body, actionType]);
@@ -59,38 +62,44 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
 
     const handleExecuteForensics = async () => {
         setIsProcessing(true);
+        setErrorMsg(null);
         try {
             const ai = new AIFeatureMan();
+            const hubContext = `\n\n---\nJOB APPLICATION HUB CONTEXT (JD/COMPANY):\n${msaJobDesc ? msaJobDesc : 'None'}`;
+            const enhancedProfile = `${targetProfile}${hubContext}`;
             const res = actionType === 'field_response' 
-                ? await ai.performChatForensics(targetProfile)
-                : await ai.performNetworkingForensics(targetProfile);
+                ? await ai.performChatForensics(enhancedProfile)
+                : await ai.performNetworkingForensics(enhancedProfile);
             setForensics(res);
-        } catch (e) {
+        } catch (e: any) {
             console.error('Networking AI Error:', e);
-            alert('Failed to process forensics.');
+            setErrorMsg('Failed to process forensics: ' + e.message);
         }
         setIsProcessing(false);
     };
 
     const handleExecuteSpinDoctor = async () => {
         setIsProcessing(true);
+        setErrorMsg(null);
         try {
             const ai = new AIFeatureMan();
+            const hubContext = `\n\n---\nJOB APPLICATION HUB CONTEXT (JD/COMPANY):\n${msaJobDesc ? msaJobDesc : 'None'}\n\nFORENSICS MATRIX:\n${forensicsJSON ? JSON.stringify(forensicsJSON) : 'None'}`;
+            const enhancedContext = `${userContext}${hubContext}`;
             const res = actionType === 'field_response'
-                ? await ai.performChatResponse(targetProfile, forensics, userContext)
-                : await ai.performNetworkingSpinDoctor(targetProfile, forensics, userContext, actionType);
+                ? await ai.performChatResponse(targetProfile, forensics, enhancedContext)
+                : await ai.performNetworkingSpinDoctor(targetProfile, forensics, enhancedContext, actionType);
             setResult(res);
-        } catch (e) {
+        } catch (e: any) {
             console.error('Networking AI Error:', e);
-            alert('Failed to draft response.');
+            setErrorMsg('Failed to draft response: ' + e.message);
         }
         setIsProcessing(false);
     };
 
-    const copyToClipboard = (text: string) => {
+    const copyToClipboard = (text: string, id: string) => {
         navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+        setCopiedId(id);
+        setTimeout(() => setCopiedId(null), 2000);
     };
     
     const reset = () => {
@@ -99,14 +108,48 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
         localStorage.removeItem('net_forensics');
         localStorage.removeItem('net_result');
     };
+
+    const buildFullDraft = (emailStructure: any, includeContext: boolean) => {
+        if (!emailStructure) return '';
+        let draft = '';
+        if (emailStructure.subject) draft += `Subject: ${emailStructure.subject}\n\n`;
+        if (emailStructure.salutation) draft += `${emailStructure.salutation}\n\n`;
+        if (emailStructure.openingHook) draft += `${emailStructure.openingHook}\n\n`;
+        if (emailStructure.narrativeBridge) draft += `${emailStructure.narrativeBridge}\n\n`;
+        if (emailStructure.valueProposition) draft += `${emailStructure.valueProposition}\n\n`;
+        if (emailStructure.differentiation) draft += `${emailStructure.differentiation}\n\n`;
+        if (emailStructure.closingAsk) draft += `${emailStructure.closingAsk}\n\n`;
+        if (emailStructure.signoff) draft += `${emailStructure.signoff}\n`;
+
+
+        return draft;
+    };
     
     return (
         <div className="flex flex-col h-full bg-slate-900 text-slate-200">
             {/* Header */}
-            <div className="flex items-center gap-2 p-3 border-b border-slate-800 bg-cyan-900/20">
-                <Users size={16} className="text-cyan-500" />
-                <h3 className="text-xs font-bold text-cyan-500 uppercase tracking-wider">Networking & Outreach</h3>
+            <div className="flex items-center justify-between p-3 border-b border-slate-800 bg-cyan-900/20">
+                <div className="flex items-center gap-2">
+                    <Users size={16} className="text-cyan-500" />
+                    <h3 className="text-xs font-bold text-cyan-500 uppercase tracking-wider">Networking & Outreach</h3>
+                </div>
+                <button 
+                    onClick={() => {
+                        setTargetProfile('');
+                        setUserContext('');
+                        reset();
+                    }}
+                    className="text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-300 px-2 py-1 rounded transition-colors uppercase font-bold"
+                >
+                    Clear
+                </button>
             </div>
+
+            {errorMsg && (
+                <div className="bg-red-900/30 border-b border-red-800/50 p-3 text-xs text-red-400 font-mono break-words whitespace-pre-wrap">
+                    {errorMsg}
+                </div>
+            )}
 
             <div className="flex bg-slate-800/50 p-1 border-b border-slate-800 flex-wrap">
                 <button
@@ -141,7 +184,7 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
             <div className="flex-1 overflow-y-auto p-4 custom-scrollbar space-y-4">
                 
                 {/* STEP 1: TARGET PROFILE / CHAT */}
-                <div className={cn("transition-all duration-300", forensics ? "opacity-50 pointer-events-none" : "")}>
+                <div className={cn("transition-all duration-300", forensics ? "opacity-50" : "")}>
                     <div className="bg-slate-800/30 border border-slate-700/50 rounded-lg p-4">
                         <label className="block text-xs font-bold text-slate-400 uppercase mb-2 flex justify-between items-center">
                             <span>{actionType === 'field_response' ? 'Chat Transcript' : 'Target Profile / Bio'}</span>
@@ -155,12 +198,12 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
                             )}
                         </label>
                         <div className="relative">
-                            <Users className="absolute left-3 top-2.5 text-slate-500" size={16} />
                             <textarea 
-                                className="w-full bg-slate-900 border border-slate-700 rounded p-2 pl-9 text-sm focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none transition-all h-24 resize-none mb-1 custom-scrollbar"
+                                className={cn("w-full bg-slate-900 border border-slate-700 rounded p-3 text-sm focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none transition-all h-24 resize-none mb-1 custom-scrollbar overflow-y-auto", forensics ? "text-slate-500" : "")}
                                 placeholder={actionType === 'field_response' ? "Paste chat transcript starting with the most recent messages..." : "Paste bio... or paste email body"}
                                 value={targetProfile}
                                 onChange={(e) => setTargetProfile(e.target.value)}
+                                readOnly={!!forensics}
                             />
                         </div>
                         {!forensics && (
@@ -178,7 +221,7 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
 
                 {/* STEP 2: FORENSICS & USER CONTEXT */}
                 {forensics && (
-                    <div className={cn("transition-all duration-300 animate-in slide-in-from-bottom-2", result ? "opacity-50 pointer-events-none" : "")}>
+                    <div className={cn("transition-all duration-300 animate-in slide-in-from-bottom-2", result ? "opacity-50" : "")}>
                         <div className="bg-cyan-900/10 border border-cyan-800/50 rounded-lg p-4 mb-4">
                             <h4 className="text-xs font-bold text-cyan-400 uppercase mb-2">{actionType === 'field_response' ? 'Chat Analysis' : 'AI Network Connections'}</h4>
                             {forensics.summary && <p className="text-sm text-slate-300 mb-3">{forensics.summary}</p>}
@@ -226,9 +269,9 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
                                                             <div className="text-[9px] text-slate-500 uppercase">Personalized analogy</div>
                                                         </div>
                                                         <textarea 
-                                                            className="w-full bg-transparent border-none text-xs text-slate-300 p-0 outline-none resize-none focus:ring-0 custom-scrollbar leading-relaxed"
+                                                            className="w-full bg-transparent border-none text-xs text-slate-300 p-0 outline-none resize-none focus:ring-0 custom-scrollbar overflow-y-auto leading-relaxed"
                                                             rows={3}
-                                                            defaultValue={`${g.laymanDefinition}\n\nAnalogy: ${g.analogy}`}
+                                                            value={g.notes !== undefined ? g.notes : `${g.laymanDefinition}\n\nAnalogy: ${g.analogy}`}
                                                             onChange={(e) => {
                                                                 const newGlossary = [...forensics.glossary];
                                                                 newGlossary[idx] = { ...newGlossary[idx], notes: e.target.value };
@@ -243,6 +286,15 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
                                 </>
                             ) : (
                                 <>
+                                    {forensics.targetGoals && forensics.targetGoals.length > 0 && (
+                                        <div className="mb-2">
+                                            <h5 className="text-[10px] text-slate-400 uppercase font-bold">Target Goals</h5>
+                                            <ul className="list-disc pl-4 text-xs text-slate-300">
+                                                {forensics.targetGoals.map((g: string, idx: number) => <li key={idx}>{g}</li>)}
+                                            </ul>
+                                        </div>
+                                    )}
+
                                     {forensics.connections && forensics.connections.length > 0 && (
                                         <div className="mb-2">
                                             <h5 className="text-[10px] text-slate-400 uppercase font-bold">Intersection Points</h5>
@@ -269,15 +321,16 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
                                 {actionType === 'field_response' ? 'My Directives / Answers to Questions' : 'My Differentiator / Layman Terms'}
                             </label>
                             <textarea 
-                                className="w-full bg-slate-900 border border-slate-700 rounded p-3 text-sm focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none transition-all resize-none mb-3 h-24"
+                                className={cn("w-full bg-slate-900 border border-slate-700 rounded p-3 text-sm focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none transition-all resize-none mb-3 h-24 overflow-y-auto custom-scrollbar", result ? "text-slate-500" : "")}
                                 placeholder={actionType === 'invite_someone' ? "Why should they connect with you? (e.g. 'I am an expert in React seeking mentorship')" : actionType === 'field_response' ? "Provide bullets to answer the questions or set the direction of the response..." : "How do you want to respond? (e.g. 'Thanks for the invite, I see you need help with X, my background in Y could be useful')"}
                                 value={userContext}
                                 onChange={(e) => setUserContext(e.target.value)}
+                                readOnly={!!result}
                             />
                             
                             {!result && (
                                 <button 
-                                    disabled={isProcessing || !userContext.trim()}
+                                    disabled={isProcessing}
                                     onClick={handleExecuteSpinDoctor}
                                     className="w-full py-2.5 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold rounded flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
                                 >
@@ -321,12 +374,42 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
                                                         <div className="text-xs font-bold text-cyan-400 mb-1">{d.name}</div>
                                                         {d.rationale && <div className="text-[10px] text-slate-500 mb-2 italic">{d.rationale}</div>}
                                                         <div className="text-sm text-slate-200 mb-2 whitespace-pre-wrap">{d.content}</div>
-                                                        <button 
-                                                            onClick={() => copyToClipboard(d.content || '')}
-                                                            className="absolute top-2 right-2 text-xs flex items-center gap-1 bg-slate-700 hover:bg-slate-600 px-2 py-1 rounded text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                        >
-                                                            {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                                                        </button>
+                                                        <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                            <button 
+                                                                onClick={() => copyToClipboard(d.content || '', `draft-${idx}`)}
+                                                                className="text-xs flex items-center gap-1 bg-slate-700 hover:bg-slate-600 px-2 py-1 rounded text-slate-300"
+                                                                title="Copy Draft Only"
+                                                            >
+                                                                {copiedId === `draft-${idx}` ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                                                            </button>
+                                                            <button 
+                                                                onClick={async () => {
+                                                                    try {
+                                                                        const token = localStorage.getItem('nexus_microsoft_token');
+                                                                        const res = await fetch('/api/networking/context', {
+                                                                            method: 'POST',
+                                                                            headers: { 
+                                                                                'Content-Type': 'application/json',
+                                                                                'Authorization': `Bearer ${token}`
+                                                                            },
+                                                                            body: JSON.stringify({
+                                                                                messageId: itemId,
+                                                                                msaJobDesc,
+                                                                                forensicsJSON
+                                                                            })
+                                                                        });
+                                                                        if (!res.ok) throw new Error(await res.text());
+                                                                        alert("Context Post Item Attached to Conversation!");
+                                                                    } catch (e) {
+                                                                        alert("Failed to attach context: " + e);
+                                                                    }
+                                                                }}
+                                                                className="text-xs flex items-center gap-1 bg-cyan-700 hover:bg-cyan-600 px-2 py-1 rounded text-white"
+                                                                title="Attach AI Context to Thread as Post Item"
+                                                            >
+                                                                <Copy size={12} /> Attach Context to Thread
+                                                            </button>
+                                                        </div>
                                                     </div>
                                                 ))}
                                             </div>
@@ -345,12 +428,45 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
                                     <div>
                                         <h5 className="text-[10px] uppercase font-bold text-cyan-500 mb-1 flex justify-between items-center">
                                             <span>Drafted Spin</span>
-                                            <button 
-                                                onClick={() => copyToClipboard(result.emailStructure?.valueProposition || '')}
-                                                className="text-xs flex items-center gap-1 bg-slate-700 hover:bg-slate-600 px-2 py-1 rounded text-slate-300"
-                                            >
-                                                {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                                            </button>
+                                            <div className="flex gap-2">
+                                                <button 
+                                                    onClick={() => {
+                                                        const draft = buildFullDraft(result.emailStructure, false);
+                                                        copyToClipboard(draft, 'spin-draft');
+                                                    }}
+                                                    className="text-xs flex items-center gap-1 bg-slate-700 hover:bg-slate-600 px-2 py-1 rounded text-slate-300"
+                                                    title="Copy Draft Only"
+                                                >
+                                                    {copiedId === 'spin-draft' ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                                                </button>
+                                                <button 
+                                                    onClick={async () => {
+                                                        try {
+                                                            const token = localStorage.getItem('nexus_microsoft_token');
+                                                            const res = await fetch('/api/networking/context', {
+                                                                method: 'POST',
+                                                                headers: { 
+                                                                    'Content-Type': 'application/json',
+                                                                    'Authorization': `Bearer ${token}`
+                                                                },
+                                                                body: JSON.stringify({
+                                                                    messageId: itemId,
+                                                                    msaJobDesc,
+                                                                    forensicsJSON
+                                                                })
+                                                            });
+                                                            if (!res.ok) throw new Error(await res.text());
+                                                            alert("Context Post Item Attached to Conversation!");
+                                                        } catch (e) {
+                                                            alert("Failed to attach context: " + e);
+                                                        }
+                                                    }}
+                                                    className="text-xs flex items-center gap-1 bg-cyan-700 hover:bg-cyan-600 px-2 py-1 rounded text-white"
+                                                    title="Attach AI Context to Thread as Post Item"
+                                                >
+                                                    <Copy size={12} /> Attach Context to Thread
+                                                </button>
+                                            </div>
                                         </h5>
                                         <div className="text-sm text-slate-200 bg-cyan-900/10 border border-cyan-800 p-3 rounded">
                                             <p><strong>Subj:</strong> {result.emailStructure?.subject}</p>
@@ -373,7 +489,7 @@ export default function NetworkingForm({ itemId, subject, body }: NetworkingForm
                                                         <div className="text-xs font-bold text-slate-300 mb-1">{d.title}</div>
                                                         <div 
                                                             className="text-xs text-slate-400 markdown-body"
-                                                            dangerouslySetInnerHTML={{ __html: marked(d.content || '') }} 
+                                                            dangerouslySetInnerHTML={{ __html: marked.parse(d.content || '', { async: false }) as string }} 
                                                         />
                                                     </div>
                                                 ))}

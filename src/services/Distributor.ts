@@ -1,4 +1,6 @@
 import { RoutingService } from './RoutingService';
+import { BaseDistributor, RequestEnvelope, ClockState } from './BaseDistributor';
+import { DigitalCircuitClock } from '../engine/DigitalCircuitClock';
 
 // --- MOCK DATA FOR SIMULATION ---
 const MOCK_JOB_ANALYSIS = {
@@ -50,32 +52,36 @@ const MOCK_RESURRECTION = {
 
 const MOCK_SPIN_RESULT = {
     strategy: {
-        coreMessage: "The Architect of Modernization",
-        angle: "Refactoring & Scalability",
-        keyPoints: ["Reduced build times by 40%", "Migrated 50k LOC to Strict Mode"]
+        theme: "The Architect of Modernization",
+        keywords: ["Refactoring", "Scalability"],
+        tone: "Professional",
+        painPoints: ["Legacy tech debt"]
     },
-    strategyText: "The candidate is pivoting from 'Feature Builder' to 'System Stabilizer'. Focus on the 'Legacy Migration' project.",
     trajectory: {
-        currentPath: "Feature Builder",
-        suggestedPivot: "System Stabilizer",
-        longTermImpact: "High stability and reduced technical debt"
+        narrative: "Pivoting from 'Feature Builder' to 'System Stabilizer'.",
+        evidencePoints: ["Reduced build times by 40%", "Migrated 50k LOC to Strict Mode"],
+        momentum: "ACCELERATING"
     },
     emailStructure: {
-        subjectLine: "Re: Senior Engineer Role - Solving your React Debt",
-        opening: "Most engineers run from legacy code; I run toward it.",
-        valueProp: "Recently, I resurrected a dormant project ('Phoenix Core'), modernizing it from React 16 to 19.",
-        callToAction: "I'd love 15 minutes to discuss this."
+        subject: "Senior Engineer Role - Solving your React Debt",
+        salutation: "Hi Team,",
+        openingHook: "Most engineers run from legacy code; I run toward it.",
+        narrativeBridge: "Recently, I resurrected a dormant project ('Phoenix Core'), modernizing it from React 16 to 19.",
+        valueProposition: "I can help clear your React technical debt, just as I did with Phoenix Core.",
+        differentiation: "I focus relentlessly on system stabilization rather than just feature bloat.",
+        closingAsk: "I'd love 15 minutes to discuss this.",
+        signoff: "Best, Candidate"
     },
     oneNoteDrafts: [
         { title: "The Modernizer", content: "Draft content for the modernizer persona.", tags: ["modernization", "refactoring"] }
     ],
     copilotBrief: {
-        prompt: "Draft an email to the recruiter highlighting my experience resurrecting legacy React applications, specifically focusing on the Phoenix Core project.",
-        forwardingPrompt: "Draft a quick note to my colleague asking them to review this strategy for the Senior Engineer role.",
+        prompt: "Draft an email to the recruiter highlighting my experience resurrecting legacy React applications.",
+        forwardingPrompt: "Draft a quick note to my colleague asking them to review this strategy.",
         keyFacts: ["Reduced build times by 40%", "Migrated 50k LOC to Strict Mode", "Pivoting to System Stabilizer"],
         suggestedDrafts: [
-            { title: "Direct Application", content: "I am writing to express my interest in the Senior Engineer role. My background in refactoring legacy systems aligns perfectly with your current needs." },
-            { title: "Inquiry about Tech Stack", content: "I saw the Senior Engineer role and was curious about the current state of the React codebase. I recently modernized a similar system." }
+            { title: "Direct Application", content: "I am writing to express my interest in the Senior Engineer role." },
+            { title: "Inquiry about Tech Stack", content: "I saw the Senior Engineer role and was curious about the codebase." }
         ]
     }
 };
@@ -91,38 +97,57 @@ const MOCK_OPTIMIZED_RESULT = {
     }
 };
 
-interface RequestEnvelope {
-    id: string;
-    type: string;
-    payload: any;
-    config?: any;
-    priority: 'NORMAL' | 'CRITICAL' | 'BACKGROUND';
-    resolve: (value: any) => void;
-    reject: (reason?: any) => void;
-    timestamp: number;
-    handled?: boolean;
-}
 
-export type ClockState = 'HIGH' | 'LOW';
 
-export default class Distributor {
+export default class Distributor extends BaseDistributor {
     private static instance: Distributor;
     
     // --- STORAGE ---
-    // The Inbox collects requests during the cycle.
-    private inbox: RequestEnvelope[] = [];
-    // The Latch holds requests captured on the Rising Edge for processing.
-    private latch: RequestEnvelope[] = [];
+    // The Paused Queue holds requests that are locked for human API handling
+    private isHumanApiLocked: boolean = false;
     
     // --- CLOCK GEN ---
-    private clockState: ClockState = 'LOW';
-    private cycleStartTime: number = Date.now();
     private readonly PERIOD_MS = 30000;
-    private clockInterval: any = null;
+    private digitalClock: DigitalCircuitClock | null = null;
+    
+    // Lineage Tracking
+    private conversationId: string = '';
 
     private constructor() {
+        super();
         this.hydrateInbox();
+        this.hydrateConversationId();
         this.startSystemClock();
+    }
+    
+    private hydrateConversationId() {
+        try {
+            // First, prioritize Outlook native conversationId if running in Taskpane Context
+            if (typeof (window as any).Office !== 'undefined' && 
+                (window as any).Office.context && 
+                (window as any).Office.context.mailbox && 
+                (window as any).Office.context.mailbox.item &&
+                (window as any).Office.context.mailbox.item.conversationId) {
+                
+                this.conversationId = (window as any).Office.context.mailbox.item.conversationId;
+                return;
+            }
+
+            const storedId = localStorage.getItem('msa_distributor_conversation_id');
+            if (storedId) {
+                this.conversationId = storedId;
+            } else {
+                this.conversationId = Math.random().toString(36).substring(2, 15) + '-' + Date.now();
+                localStorage.setItem('msa_distributor_conversation_id', this.conversationId);
+            }
+        } catch (e) {
+            console.error("[Distributor] Failed to hydrate conversationId", e);
+            this.conversationId = Math.random().toString(36).substring(2, 15);
+        }
+    }
+    
+    public getConversationId(): string {
+        return this.conversationId;
     }
 
     private persistInbox() {
@@ -167,11 +192,29 @@ export default class Distributor {
         priority: 'NORMAL' | 'CRITICAL' | 'BACKGROUND' = 'NORMAL'
     ): Promise<any> {
         return new Promise((resolve, reject) => {
+            const configObj = config || {};
+            
+            // Add conversational lineage to tasks
+            if (action === 'EMBEDDING' || action === 'TRIAGE') {
+                if (!configObj.conversationId) {
+                    configObj.conversationId = this.conversationId;
+                }
+                // Inject deeper into postProcess metadata for vectors/triage
+                if (configObj.postProcess) {
+                    if (configObj.postProcess.vectorData && configObj.postProcess.vectorData.metadata) {
+                        configObj.postProcess.vectorData.metadata.conversationId = this.conversationId;
+                    }
+                    if (action === 'TRIAGE') {
+                        configObj.conversationId = this.conversationId;
+                    }
+                }
+            }
+
             const envelope: RequestEnvelope = {
                 id: Math.random().toString(36).substr(2, 9),
                 type: action,
                 payload: prompt,
-                config,
+                config: configObj,
                 priority,
                 resolve,
                 reject,
@@ -180,10 +223,6 @@ export default class Distributor {
             this.inbox.push(envelope);
             this.persistInbox();
             console.log(`[Distributor] Ingested ${action}. Inbox Size: ${this.inbox.length}`);
-            
-            if (priority === 'CRITICAL') {
-                this.forceFlush();
-            }
         });
     }
 
@@ -191,20 +230,47 @@ export default class Distributor {
     public reset() {
         this.inbox = [];
         this.latch = [];
+        this.pausedQueue = [];
         this.clockState = 'LOW';
         this.cycleStartTime = Date.now();
         this.persistInbox();
         console.log("[Distributor] System Reset.");
     }
+    
+    public setHumanApiLock(isLocked: boolean) {
+        this.isHumanApiLocked = isLocked;
+        if (!isLocked && this.pausedQueue.length > 0) {
+            // Unpause tasks by pushing them back to the inbox
+            this.inbox.push(...this.pausedQueue);
+            this.pausedQueue = [];
+            this.persistInbox();
+        }
+    }
 
     public forceFlush(route?: string) {
-        console.log(`[Distributor] 🚨 EMERGENCY FLUSH: Bypassing Clock${route ? ` (Target: ${route})` : ''}`);
-        // Move everything to latch and fire immediately
-        this.latch = [...this.latch, ...this.inbox];
-        this.inbox = [];
-        this.persistInbox();
-        this.executeBatch(this.latch);
-        this.latch = [];
+        console.log(`[Distributor] 🚨 EMERGENCY FLUSH: Moving inbox to latch without execution${route ? ` (Target: ${route})` : ''}`);
+        const now = Date.now();
+        const minWait = 10000;
+        const readyTasks: RequestEnvelope[] = [];
+        const remainingInbox: RequestEnvelope[] = [];
+
+        for (const task of this.inbox) {
+            if (task.requeuedAt && (now - task.requeuedAt < minWait)) {
+                console.log(`[Distributor] ⏳ Task ${task.id} requeued ${now - task.requeuedAt}ms ago (< ${minWait}ms). Holding in inbox despite flush.`);
+                remainingInbox.push(task);
+            } else {
+                readyTasks.push(task);
+            }
+        }
+
+        if (readyTasks.length > 0) {
+            this.latch = [...this.latch, ...readyTasks];
+            this.inbox = remainingInbox;
+            this.persistInbox();
+            this.onQueueModified();
+            // Sequential register constraint: forceFlush only loads data from inbox into latch (D -> Q).
+            // Execution MUST strictly wait for clock cycle (T_Fall). No executeBatch() call here!
+        }
     }
 
     public getStatus() {
@@ -235,67 +301,63 @@ export default class Distributor {
     }
 
     // --- INTERNAL CLOCK LOGIC ---
-
-    private startSystemClock() {
-        if (this.clockInterval) return;
-        this.cycleStartTime = Date.now();
-        
-        // High-res tick for UI smoothness, logic checks every tick
-        this.clockInterval = setInterval(() => this.tick(), 100);
+    public synchronizeClock() {
+        this.startSystemClock();
     }
 
-    private tick() {
-        const now = Date.now();
-        const elapsed = now - this.cycleStartTime;
-        
-        // Reset cycle if over period
-        if (elapsed >= this.PERIOD_MS) {
-            this.cycleStartTime = now;
-            // Rising Edge (Wrap around)
-            this.setClockHigh();
-            return;
-        }
+    private startSystemClock() {
+        if (this.digitalClock) return;
 
-        // Halfway point: Falling Edge
-        const halfCycle = this.PERIOD_MS / 2;
-        
-        if (elapsed < halfCycle && this.clockState === 'LOW') {
-            // Should be HIGH but is LOW (Correction or Startup)
-            this.setClockHigh();
-        } else if (elapsed >= halfCycle && this.clockState === 'HIGH') {
-            // Falling Edge
-            this.setClockLow();
-        }
+        const epoch = Date.now();
+        // Write master epoch to backend
+        fetch('/api/distributor/tick', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'ACTIVE', masterEpoch: epoch })
+        }).catch(e => console.error('[Distributor] Failed to sync epoch with backend:', e));
+
+        this.digitalClock = new DigitalCircuitClock({
+            frequencyHz: 1 / 30, // 30 second period
+            dutyCycle: 0.5,
+            phaseOffset: 0,
+            onRisingEdge: (ptr, state) => this.setClockHigh(),
+            onFallingEdge: (ptr, state) => this.setClockLow()
+        });
+
+        this.digitalClock.start();
     }
 
     private setClockHigh() {
-        if (this.clockState === 'HIGH') return;
         this.clockState = 'HIGH';
-        console.log("[Distributor] ↗️ RISING EDGE. Latching Inbox...");
         
-        // LATCH OPERATION: Move inbox to processing latch
-        this.latch = [...this.inbox];
-        this.inbox = []; 
+        // Uptick: sync state with backend
+        fetch('/api/distributor/tick', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'ACTIVE', queueLength: this.inbox.length, clockState: 'HIGH', pointer: this.digitalClock?.pointer })
+        }).catch(e => console.error('[Distributor] Failed to sync uptick with backend:', e));
+
+        // Phase 1: The Rising Edge (T_Rise) — Latching Phase
+        this.stepTRise();
         this.persistInbox();
-        
-        // In "High" state, we hold the data (Simulating "Processing/Reasoning" time)
+
+        // Phase 2: The High State (T_High) — Isolation / Setup Phase
+        this.stepTHigh();
     }
 
-    private setClockLow() {
-        if (this.clockState === 'LOW') return;
+    private async setClockLow() {
         this.clockState = 'LOW';
-        console.log("[Distributor] ↘️ FALLING EDGE. Transmitting Batch...");
         
-        // TRANSMIT OPERATION: Fire the latched requests
-        if (this.latch.length > 0) {
-            this.executeBatch(this.latch);
-            this.latch = []; // Clear latch after transmission
-        }
-    }
+        // Phase 3: The Falling Edge (T_Fall) — Execution Phase
+        await this.stepTFall();
+        this.persistInbox();
 
+        // Phase 4: The Low State (T_Low) — Feedback / Cooldown Phase
+        this.stepTLow();
+    }
     // --- EXECUTION ---
 
-    private async executeBatch(batch: RequestEnvelope[]) {
+    protected async executeBatch(batch: RequestEnvelope[]): Promise<void> {
         const config = RoutingService.getQuotaConfig();
         const isSim = config.simulationMode;
 
@@ -320,26 +382,23 @@ export default class Distributor {
             return;
         }
 
-        // LIVE MODE: Send in chunks to prevent HTTP timeouts
-        const NETWORK_CHUNK_SIZE = 20;
-        for (let i = 0; i < batch.length; i += NETWORK_CHUNK_SIZE) {
-            const chunk = batch.slice(i, i + NETWORK_CHUNK_SIZE);
-            console.log(`[Distributor] Transmitting chunk ${i / NETWORK_CHUNK_SIZE + 1} of ${Math.ceil(batch.length / NETWORK_CHUNK_SIZE)} (${chunk.length} items)`);
+        // LIVE MODE: Serialize via 1:1 endpoint to respect rate limits natively
+        for (let i = 0; i < batch.length; i++) {
+            const env = batch[i];
+            console.log(`[Distributor] Transmitting item ${i + 1} of ${batch.length} (ID: ${env.id})`);
             
             try {
-                const response = await fetch('/api/process/batch', {
+                const response = await fetch('/api/process', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        envelopes: chunk.map(env => ({
-                            id: env.id,
-                            type: env.type,
-                            payload: env.payload,
-                            config: env.config
-                        }))
+                        id: env.id,
+                        type: env.type,
+                        payload: env.payload,
+                        config: env.config
                     })
                 });
-
+                
                 if (!response.ok) {
                      if (response.status === 404) {
                          throw new Error(`Server endpoint not found (404). Is the Express server running?`);
@@ -348,45 +407,51 @@ export default class Distributor {
                 }
                 
                 const json = await response.json();
-                if (json.status === 'SUCCESS') {
-                    for (const resItem of json.results) {
-                        const env = chunk.find(e => e.id === resItem.id);
-                        if (env && !env.handled) {
-                            const decision = resItem.decision;
-                            let finalResult;
-                            if (decision.status === 'WAIT') finalResult = decision;
-                            else if (decision.status === 'SUCCESS') finalResult = decision.result;
-                            else if (decision.status === 'EXHAUSTED_DELEGATE') finalResult = decision;
-                            else {
-                                env.reject(new Error(`Server Fail: ${decision.reason || 'Unknown error'}`));
-                                continue;
-                            }
-                            await this.handleResult(env, finalResult, postProcessBuffer);
+                if (json.status === 'SUCCESS' || json.status === 'WAIT' || json.status === 'EXHAUSTED_DELEGATE' || json.decision) {
+                    if (!env.handled) {
+                        const decision = json.decision || json; // Depending on how /api/process returns
+                        let finalResult;
+                        if (decision.status === 'WAIT') finalResult = decision;
+                        else if (decision.status === 'SUCCESS') finalResult = decision.result || decision;
+                        else if (decision.status === 'EXHAUSTED_DELEGATE') finalResult = decision;
+                        else {
+                            env.reject(new Error(`Server Fail: ${decision.reason || 'Unknown error'}`));
+                            continue;
                         }
+                        await this.handleResult(env, finalResult, postProcessBuffer);
                     }
                 } else {
-                    throw new Error(`Batch processing failed: ${json.error || 'Unknown'}`);
+                    throw new Error(`Processing failed: ${json.error || 'Unknown'}`);
                 }
             } catch (e: any) {
-                console.error("[Distributor] Live Batch Execution Failed:", e);
-                
-                if (e.message.includes('Failed to fetch') || e.name === 'TypeError') {
-                     console.warn(`[Distributor] Network Error detected. Re-queuing chunk.`);
-                     chunk.forEach(env => {
-                         if (!env.handled) {
-                            this.inbox.push(env);
-                         }
-                     });
-                     this.persistInbox();
-                } else {
-                    chunk.forEach(env => {
-                        if (!env.handled) env.reject(e);
-                    });
+                console.error("[Distributor] Live Item Execution Failed:", e);
+                const isTransient = e.message && (
+                    e.message.includes('ERR_ALL_COORDINATES_COOLING') ||
+                    e.message.includes('ERR_QUOTA_EXHAUSTED') ||
+                    e.message.includes('HTTP 5') || 
+                    e.message.includes('fetch failed') || 
+                    e.message.includes('Failed to fetch') || 
+                    e.message.includes('network') ||
+                    e.message.includes('timeout') ||
+                    e.message.includes('ECONNREFUSED')
+                );
+                if (!env.handled) {
+                    if (isTransient) {
+                        const isCooling = e.message && (e.message.includes('ERR_ALL_COORDINATES_COOLING') || e.message.includes('ERR_QUOTA_EXHAUSTED'));
+                        console.warn(`[Distributor] Transient failure detected for task ${env.id}. ${isCooling ? 'Waiting for API quota to reset...' : 'Simulating WAIT to requeue.'}`);
+                        env.requeuedAt = Date.now();
+                        this.inbox.push(env);
+                        this.onQueueModified();
+                        if (isCooling) {
+                            this.onTaskDelegated(env, "Waiting for API quota to reset...");
+                        }
+                    } else {
+                        env.reject(e);
+                    }
                 }
             }
         }
 
-        // Now flush the collected post-process actions in batch
         await this.flushPostProcessBuffer(postProcessBuffer);
     }
 
@@ -424,54 +489,33 @@ export default class Distributor {
     private async handleResult(env: RequestEnvelope, result: any, buffer?: any) {
         if (env.handled) return;
 
-        // BACKPRESSURE HANDLING
-        if (result && typeof result === 'object' && result.status === 'WAIT') {
-             const reason = result.reason || 'Unknown';
-             const isDaily = reason.includes('DAILY_LIMIT');
-             console.warn(`[Distributor] 🛑 Backpressure: ${env.id} -> ${reason}. ${isDaily ? 'Persisting in Queue (Long Wait Strategy).' : 'Re-queuing for next cycle.'}`);
-             this.inbox.push(env); // Retry on next clock cycle
-             this.persistInbox();
-             return;
+        // If it succeeded, we do post-processing before calling the base class handle
+        if (result && typeof result === 'object' && (result.status === 'WAIT' || result.status === 'EXHAUSTED_DELEGATE')) {
+            // Let the base class handle backpressure
+        } else {
+            // --- POST-PROCESS RECOVERY LOGIC ---
+            if (env.config?.postProcess) {
+                 await this.executePostProcess(env.config.postProcess, result, buffer).catch(e => {
+                     console.error(`[Distributor] Post-process failed for ${env.id}:`, e);
+                 });
+            }
         }
         
-        // EXHAUSTED_DELEGATE HANDLING
-        if (result && typeof result === 'object' && result.status === 'EXHAUSTED_DELEGATE') {
-             console.warn(`[Distributor] ⚠️ Quota Exhausted: ${env.id}. Delegating to UI and re-queuing.`);
-             this.inbox.push(env); // Retry on next clock cycle
-             this.persistInbox();
-             // Dispatch event to UI
-             window.dispatchEvent(new CustomEvent('AI_TASK_DELEGATED', { 
-                 detail: { id: env.id, prompt: result.result?.prompt || env.payload } 
-             }));
-             return;
-        }
-
-        // If we get here, it succeeded.
-        window.dispatchEvent(new CustomEvent('AI_TASK_RECOVERED', { detail: { id: env.id } }));
-        
-        // --- POST-PROCESS RECOVERY LOGIC ---
-        // If the page reloaded, the UI's await is lost. We execute post-processing here.
-        if (env.config?.postProcess) {
-             await this.executePostProcess(env.config.postProcess, result, buffer).catch(e => {
-                 console.error(`[Distributor] Post-process failed for ${env.id}:`, e);
-             });
-        }
-
-        // Return the expected decision-like envelope back to the caller
-        env.resolve(result);
-        env.handled = true;
+        // Delegate status handling and resolution to base class
+        super.handleTaskResult(env, result, this.isHumanApiLocked);
     }
 
     private async executePostProcess(postProcess: any, result: any, buffer?: any) {
         if (postProcess.action === 'PROCESS_TRIAGE') {
             let triageData = result;
             if (result && result.text) {
-                try { triageData = JSON.parse(result.text); } catch (e) {}
+                try { triageData = JSON.parse(result.text); } catch (e) { console.warn("[Distributor] Failed to parse triage JSON:", e); }
             } else if (typeof result === 'string') {
-                try { triageData = JSON.parse(result); } catch (e) {}
+                try { triageData = JSON.parse(result); } catch (e) { console.warn("[Distributor] Failed to parse triage JSON:", e); }
             }
 
-            const nodes = Array.isArray(triageData) ? triageData : (triageData ? [triageData] : []);
+            const rawNodes = Array.isArray(triageData) ? triageData : (triageData?.results ? triageData.results : (triageData ? [triageData] : []));
+            const nodes = Array.isArray(rawNodes) ? rawNodes : [];
             
             for (const skillNode of nodes) {
                 if (!skillNode || !skillNode.id) continue;
@@ -563,7 +607,7 @@ export default class Distributor {
              }
 
              // Route A/B Logic (Gemini)
-             const prompt = typeof env.payload === 'string' ? env.payload : "";
+             const prompt = typeof env.payload === 'string' ? env.payload : (env.payload?.highFidelity || env.payload?.text || JSON.stringify(env.payload) || "");
              
              if (prompt.includes('OPTIMIZE_STRATEGY')) return MOCK_OPTIMIZED_RESULT;
 
@@ -585,7 +629,42 @@ export default class Distributor {
                  };
              }
              
-             if (env.type === 'QUICK_ANALYSIS') return MOCK_JOB_ANALYSIS;
+             if (env.type === 'QUICK_ANALYSIS') {
+                 if (prompt.includes('CHAT TRANSCRIPT:')) {
+                     if (prompt.includes('USER DIRECTIVES:')) {
+                         return {
+                             strategy: "Respond concisely, addressing the queries directly.",
+                             drafts: [
+                                 { name: "Direct", content: "Yes, I can help with that. Let's sync tomorrow.", rationale: "Simple and direct." },
+                                 { name: "Detailed", content: "I've looked into the issue. The main problem seems to be X. I can fix it by doing Y. Let me know if that works.", rationale: "Provides technical context." }
+                             ],
+                             copilotBrief: { prompt: "Draft a reply agreeing to help and suggesting a sync tomorrow." }
+                         };
+                     }
+                     return {
+                         topics: ["Project Timeline", "Current Blockers"],
+                         questions: ["When can you have this done?", "Do you need help?"],
+                         writingStyle: "Casual and direct",
+                         skillLevel: "Manager",
+                         glossary: [
+                             { term: "Blocker", laymanDefinition: "Something preventing progress", analogy: "A traffic jam on the highway" }
+                         ],
+                         tone: "Urgent",
+                         summary: "The manager is asking about project status and blockers."
+                     };
+                 }
+                 if (prompt.includes('TARGET PROFILE:') || prompt.includes('TARGET DATA:')) {
+                     return {
+                         targetGoals: ["Expand network", "Find talent"],
+                         connections: ["We both worked in logistics"],
+                         painPoints: ["Needs experienced devs"],
+                         writingStyle: "Professional",
+                         skillLevel: "Executive",
+                         summary: "An executive looking to network."
+                     };
+                 }
+                 return MOCK_JOB_ANALYSIS;
+             }
              
              if (env.type === 'DEEP_REASONING') {
                 if (env.config?.responseSchema?.properties?.strategy) return MOCK_SPIN_RESULT;
@@ -643,68 +722,17 @@ export default class Distributor {
         }
     }
 
-    public resolveManual(id: string, manualResult: any) {
-        let env: RequestEnvelope | undefined;
-        
-        const inboxIndex = this.inbox.findIndex(e => e.id === id);
-        if (inboxIndex !== -1) {
-            env = this.inbox[inboxIndex];
-            this.inbox.splice(inboxIndex, 1);
-            this.persistInbox();
-        } else {
-            const latchIndex = this.latch.findIndex(e => e.id === id);
-            if (latchIndex !== -1) {
-                env = this.latch[latchIndex];
-                this.latch.splice(latchIndex, 1);
-            }
-        }
-
-        if (env) {
-            env.handled = true;
-            env.resolve(manualResult);
-            console.log(`[Distributor] 👨‍💻 Manually resolved task: ${id}`);
-            window.dispatchEvent(new CustomEvent('AI_TASK_RECOVERED', { detail: { id: env.id } }));
-        } else {
-            console.warn(`[Distributor] Could not find task ${id} for manual resolution.`);
-        }
-    }
-
-    public rejectManual(id: string, reason: string = 'Cancelled by user') {
-        let env: RequestEnvelope | undefined;
-        
-        const inboxIndex = this.inbox.findIndex(e => e.id === id);
-        if (inboxIndex !== -1) {
-            env = this.inbox[inboxIndex];
-            this.inbox.splice(inboxIndex, 1);
-            this.persistInbox();
-        } else {
-            const latchIndex = this.latch.findIndex(e => e.id === id);
-            if (latchIndex !== -1) {
-                env = this.latch[latchIndex];
-                this.latch.splice(latchIndex, 1);
-            }
-        }
-
-        if (env) {
-            env.handled = true;
-            env.reject(new Error(reason));
-            console.log(`[Distributor] 👨‍💻 Manually rejected task: ${id}`);
-            window.dispatchEvent(new CustomEvent('AI_TASK_RECOVERED', { detail: { id: env.id } }));
-        } else {
-            console.warn(`[Distributor] Could not find task ${id} for manual rejection.`);
-        }
-    }
-
-    public rejectAllManual(reason: string = 'Cancelled by user') {
-        const tasksToReject = [...this.inbox, ...this.latch];
-        this.inbox = [];
-        this.latch = [];
+    protected onQueueModified(): void {
         this.persistInbox();
-        tasksToReject.forEach(env => {
-            env.handled = true;
-            env.reject(new Error(reason));
-            window.dispatchEvent(new CustomEvent('AI_TASK_RECOVERED', { detail: { id: env.id } }));
-        });
-        console.log(`[Distributor] 👨‍💻 Manually rejected all ${tasksToReject.length} tasks.`);
+    }
+
+    protected onTaskDelegated(env: RequestEnvelope, prompt: any): void {
+        window.dispatchEvent(new CustomEvent('AI_TASK_DELEGATED', { 
+            detail: { id: env.id, prompt: prompt } 
+        }));
+    }
+
+    protected onTaskRecovered(id: string): void {
+        window.dispatchEvent(new CustomEvent('AI_TASK_RECOVERED', { detail: { id } }));
     }
 }

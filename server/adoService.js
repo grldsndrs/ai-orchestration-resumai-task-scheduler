@@ -22,14 +22,21 @@ export class AdoService {
    * @param {string} title - Title of the work item
    * @param {string} description - Description/Body of the work item
    * @param {number} parentId - Optional ID of the parent work item to link to
+   * @param {string} nexusLinkId - Optional Outlook Message ID for bi-directional sync
    */
-  async createWorkItem(type, title, description, parentId = null) {
+  async createWorkItem(type, title, description, parentId = null, nexusLinkId = null) {
     if (!this.orgUrl || !this.pat || !this.project) {
       throw new Error('ADO credentials or project not configured.');
     }
 
     const url = `${this.orgUrl}/${this.project}/_apis/wit/workitems/$${type}?api-version=${this.apiVersion}`;
     
+    // Inject NEXUS_LINK if provided
+    let finalDescription = description || '';
+    if (nexusLinkId) {
+        finalDescription += `\n<br/><b>NEXUS_LINK:</b> ${nexusLinkId}`;
+    }
+
     const patchDocument = [
       {
         op: 'add',
@@ -39,7 +46,7 @@ export class AdoService {
       {
         op: 'add',
         path: '/fields/System.Description',
-        value: description || ''
+        value: finalDescription
       }
     ];
 
@@ -106,8 +113,9 @@ export class AdoService {
   /**
    * Creates a full SAFe hierarchy (Epic -> Feature -> Story -> Task)
    * @param {Object} hierarchy - The hierarchy definition
+   * @param {string} nexusLinkId - Optional Outlook Message ID for bi-directional sync
    */
-  async createHierarchy(hierarchy) {
+  async createHierarchy(hierarchy, nexusLinkId = null) {
     const results = {
       epic: null,
       features: [],
@@ -117,24 +125,24 @@ export class AdoService {
 
     // 1. Create Epic
     if (hierarchy.epic) {
-      results.epic = await this.createWorkItem('Epic', hierarchy.epic.title, hierarchy.epic.description);
+      results.epic = await this.createWorkItem('Epic', hierarchy.epic.title, hierarchy.epic.description, null, nexusLinkId);
       
       // 2. Create Features
       if (hierarchy.epic.features) {
         for (const feature of hierarchy.epic.features) {
-          const createdFeature = await this.createWorkItem('Feature', feature.title, feature.description, results.epic.id);
+          const createdFeature = await this.createWorkItem('Feature', feature.title, feature.description, results.epic.id, nexusLinkId);
           results.features.push(createdFeature);
 
           // 3. Create Stories
           if (feature.stories) {
             for (const story of feature.stories) {
-              const createdStory = await this.createWorkItem('User Story', story.title, story.description, createdFeature.id);
+              const createdStory = await this.createWorkItem('User Story', story.title, story.description, createdFeature.id, nexusLinkId);
               results.stories.push(createdStory);
 
               // 4. Create Tasks
               if (story.tasks) {
                 for (const task of story.tasks) {
-                  const createdTask = await this.createWorkItem('Task', task.title, task.description, createdStory.id);
+                  const createdTask = await this.createWorkItem('Task', task.title, task.description, createdStory.id, nexusLinkId);
                   results.tasks.push(createdTask);
                 }
               }

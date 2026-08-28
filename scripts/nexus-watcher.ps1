@@ -117,7 +117,7 @@ function Global:Process-Pending {
         }
 
         # FIX: Wrapped in @() to guarantee an array is returned, preventing StrictMode $null.Count errors
-        $inboxFiles = @(Get-ChildItem -Path $Global:inboxPath -File | Where-Object { $_.Name -notmatch "NOW\.txt$" })
+        $inboxFiles = @(Get-ChildItem -Path $Global:inboxPath -Recurse -File | Where-Object { $_.Name -notmatch "NOW\.txt$" })	
         
         # PHASE 1: INGESTION
         if ($inboxFiles.Count -gt 0) {
@@ -190,16 +190,6 @@ $action = {
 }
 
 Register-ObjectEvent $fsw Created -SourceIdentifier FileCreated -Action $action | Out-Null
-Register-ObjectEvent $fsw Changed -SourceIdentifier FileChanged -Action $action | Out-Null
-
-# Initial check for existing trigger files
-foreach ($t in @("INGESTNOW.txt", "DEPLOYNOW.txt")) {
-    $triggerPath = Join-Path $Global:inboxPath $t
-    if (Test-Path $triggerPath) {
-        Log-Info "Existing trigger file detected on startup: $t"
-        Global:Enqueue-File $triggerPath
-    }
-}
 
 Write-Header "👁️  AI STUDIO TACTICAL WATCHER (DUAL TRIGGER MODE)"
 Log "Monitoring: $Global:inboxPath"

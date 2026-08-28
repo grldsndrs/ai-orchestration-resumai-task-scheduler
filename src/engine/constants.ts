@@ -1,7 +1,7 @@
 
 export const BUS_SIZE = 96; // 24 hours * 4 (15-min intervals)
 export const MAX_ID_LENGTH = 1024; // Expanded to support full Outlook EntryIDs
-export const ID_VALIDATION_REGEX = /^[A-Za-z0-9_\-\.@\+\/=:]+$/; // Extended for Base64 (+/=) and composite keys (:)
+export const ID_VALIDATION_REGEX = /^[A-Za-z0-9_\-.@+/=:]+$/; // Extended for Base64 (+/=) and composite keys (:)
 export const SLOT_DURATION_MINUTES = 15;
 export const MIDNIGHT_SLOT_INDEX = 0;
 export const FINAL_SLOT_INDEX = BUS_SIZE - 1;
@@ -24,36 +24,36 @@ Constraint: STRICT CANONICAL BUS. 96 Slots. No Overlaps.`;
 // === AGENT IDENTITY CONFIGURATION ===
 // Change these constants to rename your AI Personas across the entire system.
 export const AGENT_ALIASES_CONFIG = {
-    PRIMARY:    'grldsndrs@outlook.com',        // The Human User
-    STRATEGIST: 'nexus.strategist@outlook.com', // Route A (Gemini Pro) - Deep Reasoning
-    ANALYST:    'nexus.analyst@outlook.com',    // Route B (Gemini Flash) - High Volume/Speed
-    ARCHITECT:  'nexus.architect@outlook.com',  // Route C (GitHub Models) - Code/Technical
-    CLERK:      'nexus.clerk@outlook.com'       // Route D (Local) - Admin/File Sys
+    PRIMARY:    'redacted-user@example.com',        // The Human User
+    STRATEGIST: 'redacted.strategist@example.com', // Route A (Gemini Pro) - Deep Reasoning
+    ANALYST:    'redacted.analyst@example.com',    // Route B (Gemini Flash) - High Volume/Speed
+    ARCHITECT:  'redacted.architect@example.com',  // Route C (Foundry Models) - Code/Technical
+    CLERK:      'redacted.clerk@example.com'       // Route D (Local) - Admin/File Sys
 };
 
 // FULL PERSONA OBJECTS
 export const AGENT_ALIASES = {
     STRATEGIST: {
         role: 'STRATEGIST',
-        alias: 'nexus.strategist@outlook.com',
+        alias: 'redacted.strategist@example.com',
         route: 'ROUTE_A',
         name: 'The Strategist'
     },
     ANALYST: {
         role: 'ANALYST',
-        alias: 'nexus.analyst@outlook.com',
+        alias: 'redacted.analyst@example.com',
         route: 'ROUTE_B',
         name: 'The Analyst'
     },
     ARCHITECT: {
         role: 'ARCHITECT',
-        alias: 'nexus.architect@outlook.com',
+        alias: 'redacted.architect@example.com',
         route: 'ROUTE_C',
         name: 'The Architect'
     },
     CLERK: {
         role: 'CLERK',
-        alias: 'nexus.clerk@outlook.com',
+        alias: 'redacted.clerk@example.com',
         route: 'ROUTE_D',
         name: 'The Clerk'
     }

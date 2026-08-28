@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   BarChart, LineChart, AreaChart, ComposedChart,
   Bar, Line, Area,
@@ -15,8 +15,22 @@ import { Printer } from 'lucide-react';
 
 import { marked } from 'marked';
 
+interface DocumentViewerProps {
+  documentText: string;
+}
+
+const DocumentViewer = React.memo<DocumentViewerProps>(({ documentText }) => {
+  return (
+    <div
+      className="prose prose-slate max-w-none text-slate-800 leading-relaxed print:text-black"
+      dangerouslySetInnerHTML={{ __html: documentText }}
+    />
+  );
+});
+
 export default function PrintDashboard() {
   const [dashboardData, setDashboardData] = useState<any>(null);
+  const feedbackRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     let unmounted = false;
@@ -127,6 +141,77 @@ export default function PrintDashboard() {
     );
   };
 
+  const handleIntervention = async (approved: boolean) => {
+    const currentFeedback = feedbackRef.current?.value || '';
+    if (approved) {
+        const newData = { ...dashboardData, status: 'SUCCESS' };
+        setDashboardData(newData);
+    }
+    if (typeof Office !== 'undefined' && Office.context && Office.context.ui && Office.context.ui.messageParent) {
+        const payload = JSON.stringify({
+            action: approved ? 'INTERVENTION_APPROVED' : 'INTERVENTION_REJECTED',
+            itemId: dashboardData?.jobId || dashboardData?.itemId,
+            feedback: approved ? null : currentFeedback
+            // 🛑 REMOVED: html: data?.html (to prevent WebView2 OOM crashes)
+        });
+        Office.context.ui.messageParent(payload);
+    } else if (!approved) {
+        alert("Rejected and sent back for decomposition.");
+    }
+  };
+
+  if (dashboardData && dashboardData.status === 'HUMAN_INTERVENTION_REQUIRED') {
+    const documentHtml = dashboardData.documentText || dashboardData.html || dashboardData.content || '';
+    const critiqueReason = dashboardData.reason || dashboardData.evaluation?.reason;
+
+    return (
+      <div className="flex h-screen w-full items-center justify-center bg-slate-50 text-slate-800 p-4 sm:p-8">
+        <div className="w-full max-w-4xl bg-white p-6 sm:p-8 rounded shadow-lg border-t-4 border-amber-500 flex flex-col h-full max-h-[90vh]">
+          <h2 className="text-2xl font-bold mb-2 text-amber-600">Human Intervention Required</h2>
+          <p className="mb-2 text-slate-600 text-sm">
+            The trajectory evaluator flagged this document for review. Please approve the draft to forward it, or provide feedback and reject to refine it in the next fractal iteration.
+          </p>
+          {critiqueReason && (
+            <div className="mb-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900 font-medium shrink-0">
+              <span className="font-bold">Evaluator Critique: </span>
+              {critiqueReason}
+            </div>
+          )}
+          <div className="border border-slate-200 p-6 mb-4 overflow-y-auto bg-slate-50 flex-grow max-h-[50vh] rounded">
+             <DocumentViewer documentText={documentHtml} />
+          </div>
+          <div className="mb-4 shrink-0">
+            <label className="block text-sm font-semibold text-slate-700 mb-1">
+              Feedback / Refinement Instructions:
+            </label>
+            <textarea
+              ref={feedbackRef}
+              defaultValue=""
+              placeholder="Specify what needs to be changed, corrected, or formatted in the next iteration..."
+              className="w-full h-20 p-2.5 text-sm border border-slate-300 rounded focus:ring-2 focus:ring-amber-500 focus:outline-none resize-none bg-white text-slate-900"
+            />
+          </div>
+          <div className="flex gap-4 justify-end shrink-0">
+            <button 
+              type="button"
+              onClick={() => handleIntervention(false)}
+              className="px-6 py-2 bg-slate-200 text-slate-800 font-medium rounded hover:bg-slate-300 transition-colors"
+            >
+              Reject & Refine (Depth +1)
+            </button>
+            <button 
+              type="button"
+              onClick={() => handleIntervention(true)}
+              className="px-6 py-2 bg-indigo-600 text-white font-medium rounded hover:bg-indigo-700 transition-colors"
+            >
+              Approve (Forward)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!dashboardData) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-white text-slate-800">
@@ -161,7 +246,7 @@ export default function PrintDashboard() {
             if (segment.type === 'html') {
               return (
                 <div key={index} className="my-4">
-                  <div className="prose prose-slate max-w-none text-slate-800 leading-relaxed print:text-black" dangerouslySetInnerHTML={{ __html: segment.content }} />
+                  <DocumentViewer documentText={segment.content} />
                 </div>
               );
             } else if (segment.type === 'chart') {
@@ -241,7 +326,7 @@ export default function PrintDashboard() {
             {/* If this print view has a document draft attached before the chart, display it */}
             {dashboardData.documentText && (
               <div className="mt-4">
-                <div className="prose prose-slate max-w-none text-slate-800 leading-relaxed print:text-black" dangerouslySetInnerHTML={{ __html: dashboardData.documentText }} />
+                <DocumentViewer documentText={dashboardData.documentText} />
               </div>
             )}
 
@@ -275,7 +360,7 @@ export default function PrintDashboard() {
             {/* If this print view has text after the chart, display it */}
             {dashboardData.documentPostText && (
               <div className="mb-4">
-                <div className="prose prose-slate max-w-none text-slate-800 leading-relaxed print:text-black" dangerouslySetInnerHTML={{ __html: dashboardData.documentPostText }} />
+                <DocumentViewer documentText={dashboardData.documentPostText} />
               </div>
             )}
           </>
